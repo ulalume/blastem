@@ -2744,9 +2744,16 @@ class Program:
 					# breakpoint loop runs and calls the hook before each instruction. Undefined: no code.
 					hook = self.prefix.upper() + 'PC_HOOK'
 					bodyPieces.append(f'\n#ifndef {hook}\n#define {hook}_ACTIVE 0\n#define {hook}(context, pc)\n#endif')
+				# fork: optional exit check. A core's included C file may define <PREFIX>SHOULD_RETURN(context):
+				# when it is true at the top of an instruction, execute returns to its caller before the target
+				# cycle (a pause / hold requested from a device callback is then honored at once). Undefined: 0.
+				ret_hook = self.prefix.upper() + 'SHOULD_RETURN'
+				bodyPieces.append(f'\n#ifndef {ret_hook}\n#define {ret_hook}(context) 0\n#endif')
+				if self.pc_reg:
 					bodyPieces.append(f'\n\tif (context->breakpoints || {hook}_ACTIVE) {{')
 					bodyPieces.append('\n\t\twhile (context->cycles < target_cycle)')
 					bodyPieces.append('\n\t\t{')
+					bodyPieces.append(f'\n\t\t\tif ({ret_hook}(context)) {{\n\t\t\t\tbreak;\n\t\t\t}}')
 					if self.interrupt in self.subroutines:
 						bodyPieces.append('\n\t\t\tif (context->cycles >= context->sync_cycle) {')
 						bodyPieces.append(f'\n\t\t\t\t{self.sync_cycle}(context, target_cycle);')
@@ -2770,6 +2777,7 @@ class Program:
 					bodyPieces.append('\n\t} else {')
 				bodyPieces.append('\n\twhile (context->cycles < target_cycle)')
 				bodyPieces.append('\n\t{')
+				bodyPieces.append(f'\n\t\tif ({ret_hook}(context)) {{\n\t\t\tbreak;\n\t\t}}')
 				if self.interrupt in self.subroutines:
 					bodyPieces.append('\n\t\tif (context->cycles >= context->sync_cycle) {')
 					bodyPieces.append(f'\n\t\t\t{self.sync_cycle}(context, target_cycle);')
