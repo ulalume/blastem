@@ -3,6 +3,11 @@
 // prof count: per-instruction execution counts (cpu_dsl.py's breakpoint loop calls the hook)
 #define M68K_PC_HOOK_ACTIVE kit_count_len
 #define M68K_PC_HOOK(context, pc) kit_count_pc(pc)
+// a requested exit (system_request_exit: a pause, `scriptend hold`, a reset or a save state) returns from
+// m68k_execute before its target cycle. Without it the run loop only saw should_return once the cycle counter
+// reached the target m68k_execute was entered with, which can be thousands of frames away (the sync cycle it
+// derives from goes stale and large in long runs): `scriptend hold` printed its line and the emulation went on.
+#define M68K_SHOULD_RETURN(context) ((context)->should_return)
 #ifdef DEBUG_DISASM
 #include "68kinst.h"
 #endif
