@@ -753,6 +753,7 @@ int main(int argc, char ** argv)
 		}
 		uint8_t was_paused = current_system->paused;
 		while (current_system->paused) {
+			kit_run_paused();
 			uint32_t start = render_elapsed_ms();
 			process_events();
 			render_update_display();

@@ -27,6 +27,9 @@ grep -q "KIT SCRIPT .* expect ok START" "$T/shot.log"; check expect-ok 0 $?
 run 100 expect-fail $H --script expect-fail.script screen.bin
 run 100 bad-script $H --script bad.script screen.bin
 run 100 no-script $H --script missing.script screen.bin
+printf '10 log held\n' > "$T/hold.script"; printf 'script %s/hold.script\nscriptend hold\n' "$T" > "$T/hold.init"
+run 0 init-hold $H --init "$T/hold.init" hang.bin
+grep -q "KIT SCRIPT hold frame=10" "$T/init-hold.log"; check init-hold-line 0 $?
 run 0 snap $H --snap-stable "$T/snap.png" screen.bin
 check snap-png "$SHOT_SHA" "$(sha "$T/snap.png" 2>/dev/null)"
 run 0 prof-out $H --script shot.script --prof-out kit.txt --out "$T" screen.bin
@@ -53,6 +56,7 @@ mkdir -p "$T/proj/out"; cp pass.bin "$T/proj/out/rom.bin"; touch -t 202001010000
 grep -q "is older than Makefile" "$T/stale.log"; check stale-warning 0 $?
 run 125 usage --bogus pass.bin
 run 125 no-rom --headless
+run 125 missing-rom --headless missing.bin
 "$B" --help | grep -q -- "--headless"; check help 0 $?
 [ $fails = 0 ] && echo "all passed" || echo "$fails failed"
 [ $fails = 0 ]

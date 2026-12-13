@@ -194,6 +194,10 @@ void kit_run_prescan(int argc, char **argv)
 		} else if (!strcmp(argv[i], "--headless")) {
 			kit_headless = 1;
 		}
+		if (argv[i][0] == '-' && argv[i][1] == '-') {
+			// a test run: errors while the options are read (a missing ROM) are 125
+			fatal_exit_code = EXIT_USAGE;
+		}
 	}
 }
 
@@ -709,6 +713,13 @@ static void frame_hook(uint32_t finished)
 		char why[64];
 		snprintf(why, sizeof(why), "timeout after %u frames", timeout_frames);
 		finish(EXIT_TIMEOUT, why);
+	}
+}
+
+void kit_run_paused(void)
+{
+	if (kit_headless && !ctrl_path) {
+		finish(pending_code >= 0 ? pending_code : 0, pending_code == EXIT_SCRIPT ? "script failed" : NULL);
 	}
 }
 
