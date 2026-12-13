@@ -472,13 +472,14 @@ void log_msg(char *format, log_level level, va_list args)
 		log_printf(stream, format, log_level, args);
 	}
 }
+int fatal_exit_code = 1, freeze_exit_code = 1;
 void fatal_error(char *format, ...)
 {
 	va_list args;
 	va_start(args, format);
 	log_msg(format, FATAL, args);
 	va_end(args);
-	exit(1);
+	exit(fatal_exit_code);
 }
 
 void warning(char *format, ...)

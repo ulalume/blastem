@@ -32,6 +32,7 @@
 #include "cdimage.h"
 #include "event_log.h"
 #include "ctrl_fifo.h"
+#include "kit_run.h"
 #ifndef DISABLE_NUKLEAR
 #include "nuklear_ui/blastem_nuklear.h"
 #endif
@@ -86,6 +87,13 @@ void update_title(char *rom_name)
 
 static char *get_save_dir(system_media *media)
 {
+	const char *sram_dir;
+	if (kit_run_sram(&sram_dir) == 2) {
+		if (!ensure_dir_exists(sram_dir)) {
+			warning("Failed to create save directory %s\n", sram_dir);
+		}
+		return strdup(sram_dir);
+	}
 	char *savedir_template = tern_find_path(config, "ui\0save_path\0", TVAL_PTR).ptrval;
 	if (!savedir_template) {
 		savedir_template = "$USERDATA/blastem/$ROMNAME";
@@ -140,6 +148,11 @@ void setup_saves(system_media *media, system_header *context)
 	free(save_state_path);
 	save_state_path = alloc_concat_m(3, parts);
 	context->save_dir = save_dir;
+	const char *sram_dir;
+	if (kit_run_sram(&sram_dir) == 1) {
+		// --sram none (headless default): starts empty, never written
+		return;
+	}
 	if (info->save_type != SAVE_NONE || context->type == SYSTEM_SEGACD || context->type == SYSTEM_32XCD
 		|| (context->type == SYSTEM_GENESIS && info->wants_cd)
 	) {
@@ -415,6 +428,9 @@ char *parse_addr_port(char *arg)
 int main(int argc, char ** argv)
 {
 	set_exe_str(argv[0]);
+	kit_run_prescan(argc, argv);
+	// --headless: log to stdout/stderr only, no dialogs, on every platform
+	if (!kit_headless) {
 #ifndef _WIN32
 	// BLASTEM_NO_GUI=1 keeps log_msg() purely on stderr/stdout and skips the
 	// modal SDL message-box handler. Required for headless test harnesses
@@ -431,6 +447,7 @@ int main(int argc, char ** argv)
 #endif
 	}
 #endif
+	}
 	
 	config = load_config();
 	// frames that mix H32 and H40 lines (vdp.c): video.mixed_width off / nearest / blend; BLASTEM_MIXED_WIDTH wins
@@ -453,7 +470,9 @@ int main(int argc, char ** argv)
 	uint8_t debug_target = 0;
 	char *port;
 	for (int i = 1; i < argc; i++) {
-		if (argv[i][0] == '-') {
+		if (argv[i][0] == '-' && argv[i][1] == '-') {
+			i += kit_run_parse(argc, argv, i);
+		} else if (argv[i][0] == '-') {
 			switch(argv[i][1]) {
 			case 'b':
 				i++;
@@ -572,33 +591,7 @@ int main(int argc, char ** argv)
 				break;
 			}
 			case 'h':
-				info_message(
-					"Usage: blastem [OPTIONS] ROMFILE [WIDTH] [HEIGHT]\n"
-					"Options:\n"
-					"	-h          Print this help text\n"
-					"	-r (J|U|E)  Force region to Japan, US or Europe respectively\n"
-					"	-m MACHINE  Force emulated machine type to MACHINE. Valid values are:\n"
-					"                   sms    - Sega Master System/Mark III\n"
-					"                   gg     - Sega Game Gear\n"
-					"                   sg     - Sega SG-1000\n"
-					"                   sc     - Sega SC-3000\n"
-					"                   gen    - Sega Genesis/Megadrive\n"
-					"                   32x    - Sega 32X\n"
-					"                   pico   - Sega Pico\n"
-					"                   copera - Yamaha Copera\n"
-					"                   media  - Media Player\n"
-					"                   laser  - Pioneer LaserActive (no PAC)\n"
-					"	-f          Toggles fullscreen mode\n"
-					"	-g          Disable OpenGL rendering\n"
-					"	-s FILE     Load a GST format savestate from FILE\n"
-					"	-o FILE     Load FILE as a lock-on cartridge\n"
-					"	-d          Enter debugger on startup\n"
-					"	-n          Disable Z80\n"
-					"	-v          Display version number and exit\n"
-					"	-l          Log 68K code addresses (useful for assemblers)\n"
-					"	-y          Log individual YM-2612 channels to WAVE files\n"
-					"   -e FILE     Write hardware event log to FILE\n"
-				);
+				kit_run_print_help();
 				return 0;
 			default:
 				fatal_error("Unrecognized switch %s\n", argv[i]);
@@ -647,6 +640,7 @@ int main(int argc, char ** argv)
 	config = tern_insert_path(config, "ui\0initial_path\0", (tern_val){.ptrval = strdup("/roms")}, TVAL_PTR);
 	setup_main_loop();
 #endif
+	kit_run_setup(loaded && !reader_addr ? romfname : NULL, headless);
 	if (!headless) {
 		if (reader_addr) {
 			render_set_external_sync(1);
@@ -658,7 +652,7 @@ int main(int argc, char ** argv)
 	menu = !loaded;
 
 #ifndef DISABLE_NUKLEAR
-	use_nuklear = !headless && is_nuklear_available();
+	use_nuklear = !headless && !kit_headless && is_nuklear_available();
 #endif
 	if (!loaded && !use_nuklear) {
 		//load menu
@@ -747,6 +741,7 @@ int main(int argc, char ** argv)
 	if (!menu) {
 		// BLASTEM_CTRL_INIT: frame script, VRAM hash, profiler, speed in place before the first instruction
 		ctrl_fifo_run_init();
+		kit_run_start();
 	}
 #ifndef __EMSCRIPTEN__
 	current_system->start_context(current_system,  menu ? NULL : statefile);

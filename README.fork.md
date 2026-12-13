@@ -5,6 +5,21 @@ what headless test harnesses and debuggers need. It is what `sgdkx install` down
 domain (COPYING.fork); BlastEm is GPLv3 (COPYING). Upstream changesets are replayed one by one with
 `./sync-upstream.sh`; the last sync point is the latest `sync: upstream blastem @<node>` merge.
 
+## Test runs (command-line options)
+
+`blastem --help` lists them: `--headless`, `--timeout`, `--script`, `--out`, `--tail`, `--snap-stable`, `--prof-out`,
+`--init`, `--ctrl`, `--send`, `--sram`, `--bench`/`--bench-write`, `--no-stale-check`. Without them the binary behaves
+as before (env vars, socket commands, `KIT` lines, `-b`). Code: `kit_run.c`; smoke tests: `test/kit/run.sh BLASTEM`.
+
+- `--headless` keeps the VDP on the windowed code path; only the SDL layer changes (`render_sdl.c`: no window, no GL,
+  SDL's dummy audio driver, frames in `texture_buf` as in the GL path). Emulation is the same as a hidden window.
+- A KDEBUG text exactly `ROMTEST_EXIT n` (0-99) ends a headless run with code n at the end of that frame.
+- Exit codes: 0-99 ROM or script `exit`; 100 script failed (parse error, `KIT SCRIPT warn`, `expect`, missing file);
+  101 machine froze; 102 bench out of tolerance; 124 timeout; 125 usage or I/O error.
+- Stale-ROM warning (stderr): a file under `src/ inc/ res/` or the `Makefile` of the ROM's project is newer than the
+  ROM. Skipped for `-b` and runs with `BLASTEM_CTRL_SOCK`/`BLASTEM_CTRL_INIT` unless a test-run option is given.
+- `--bench`: genesis-kit `bench_gate.sh` format and aggregation; `KIT PROF` rows count as `prof.<name>` (hits >= 1).
+
 ## Environment variables
 
 | variable | effect |

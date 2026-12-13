@@ -42,6 +42,9 @@
 //
 // Buttons: up down left right a b c x y z start mode
 //
+// --ctrl PATH / --init FILE set the same paths as the variables (ctrl_fifo_set_paths). With
+// --out DIR, relative screenshot/burst/vramdump/prof count paths resolve against DIR.
+//
 // Unix-domain sockets (AF_UNIX) work identically on Linux, macOS, and Windows 10+, so this is
 // one transport for all three. Input is injected through the same gamepad_down/up entry points
 // the SDL keyboard/joystick bindings use.
@@ -72,6 +75,25 @@
 
 static int listen_fd = -1;
 static int client_fd = -1;
+static const char *opt_sock_path, *opt_init_path;
+static uint8_t ignore_env_sock;
+
+void ctrl_fifo_set_paths(const char *sock_path, const char *init_path, uint8_t no_env_sock)
+{
+	opt_sock_path = sock_path;
+	opt_init_path = init_path;
+	ignore_env_sock = no_env_sock;
+}
+
+static const char *sock_path(void)
+{
+	return opt_sock_path ? opt_sock_path : ignore_env_sock ? NULL : getenv("BLASTEM_CTRL_SOCK");
+}
+
+static const char *init_path(void)
+{
+	return opt_init_path ? opt_init_path : getenv("BLASTEM_CTRL_INIT");
+}
 
 // Point the profiler at the running Genesis 68K, once. Safe to call before every prof/vramhash
 // command; kit_prof_set_context only latches the first non-null context it is given.
@@ -122,7 +144,7 @@ static void process_command(char *line)
 			path++;
 		}
 		if (path && *path) {
-			render_save_screenshot(strdup(path));
+			render_save_screenshot(kit_out_path(path));
 		} else {
 			warning("ctrl_sock: expected 'screenshot <path>'\n");
 		}
@@ -134,7 +156,7 @@ static void process_command(char *line)
 		}
 		long count = count_str ? strtol(count_str, NULL, 10) : 0;
 		if (count > 0 && prefix && *prefix) {
-			render_save_screenshot_burst(strdup(prefix), (uint32_t)count);
+			render_save_screenshot_burst(kit_out_path(prefix), (uint32_t)count);
 		} else if (count_str && !count) {
 			render_save_screenshot_burst(NULL, 0);
 		} else {
@@ -259,7 +281,9 @@ static void process_command(char *line)
 				warning("ctrl_sock: expected 'prof count <start_hex> <end_hex> [<path>]' or 'prof count off'\n");
 				return;
 			}
-			kit_count_arm((uint32_t)strtoul(start, NULL, 16), (uint32_t)strtoul(end, NULL, 16), path);
+			char *out = path && *path ? kit_out_path(path) : NULL;
+			kit_count_arm((uint32_t)strtoul(start, NULL, 16), (uint32_t)strtoul(end, NULL, 16), out);
+			free(out);
 		} else if (!strcmp(sub, "countdump")) {
 			char *path = strtok(NULL, "");
 			while (path && (*path == ' ' || *path == '\t')) {
@@ -269,7 +293,9 @@ static void process_command(char *line)
 				warning("ctrl_sock: expected 'prof countdump <path>'\n");
 				return;
 			}
-			kit_count_dump(path);
+			char *out = kit_out_path(path);
+			kit_count_dump(out);
+			free(out);
 		} else if (!strcmp(sub, "clear")) {
 			kit_prof_clear();
 		} else if (!strcmp(sub, "log")) {
@@ -291,7 +317,9 @@ static void process_command(char *line)
 		}
 		if (path && *path) {
 			kit_prof_bind_system();
-			kit_prof_request_vramdump(path);
+			char *out = kit_out_path(path);
+			kit_prof_request_vramdump(out);
+			free(out);
 		} else {
 			warning("ctrl_sock: expected 'vramdump <path>'\n");
 		}
@@ -370,7 +398,7 @@ static void process_command(char *line)
 
 static void ctrl_sock_init(void)
 {
-	const char *path = getenv("BLASTEM_CTRL_SOCK");
+	const char *path = sock_path();
 	if (!path || !*path) {
 		return;
 	}
@@ -408,7 +436,7 @@ static void ctrl_sock_init(void)
 void ctrl_fifo_run_init(void)
 {
 	static uint8_t done;
-	const char *path = getenv("BLASTEM_CTRL_INIT");
+	const char *path = init_path();
 	if (done || !path || !*path) {
 		return;
 	}
@@ -440,6 +468,13 @@ void ctrl_fifo_run_init(void)
 	fclose(f);
 	snprintf(line, sizeof(line), "KIT INIT file=%s commands=%u", path, count);
 	kit_emit_line(line);
+}
+
+void ctrl_fifo_command(const char *line)
+{
+	char *copy = strdup(line);
+	process_command(copy);
+	free(copy);
 }
 
 void ctrl_fifo_poll(void)

@@ -366,8 +366,19 @@ void kit_prof_set_vramhash(uint8_t on)
 	vramhash_enabled = on ? 1 : 0;
 }
 
+FILE *kit_line_file;
+void (*kit_line_tap)(const char *line);
+
 void kit_emit_line(const char *line)
 {
+	if (kit_line_tap) {
+		kit_line_tap(line);
+	}
+	if (kit_line_file) {
+		fprintf(kit_line_file, "%s\n", line);
+		fflush(kit_line_file);
+		return;
+	}
 	// Same branch as the KDEBUG output in vdp.c so the host log pipeline sees it,
 	// and so gdb-remote (pipe) stays clean when stdout messages are disabled.
 	if (is_stdout_enabled()) {

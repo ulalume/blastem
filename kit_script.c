@@ -9,6 +9,7 @@
 #include "blastem.h"
 #include "system.h"
 #include "io.h"
+#include "paths.h"
 
 // paths are absolute (run_scenario.sh resolves them), so leave room for deep directories
 #define KIT_SCRIPT_TEXT_LEN 1024
@@ -20,8 +21,13 @@ enum {
 	KS_SHOT,
 	KS_BURST,
 	KS_LOG,
-	KS_VDUMP
+	KS_VDUMP,
+	KS_CMD,
+	KS_EXPECT,
+	KS_EXIT
 };
+
+#define KIT_SCRIPT_MAX_ANCHORS 64
 
 typedef struct {
 	uint32_t frame;
@@ -29,17 +35,21 @@ typedef struct {
 	uint16_t buttons;
 	uint8_t  kind;
 	uint8_t  port;
+	uint8_t  section;  // 0: absolute frame; n: relative to anchor n-1
+	uint8_t  seen;     // expect: a KDEBUG line contained the text
 	char     text[KIT_SCRIPT_TEXT_LEN];
 } kit_action;
 
 static kit_action *actions;
 static uint32_t num_actions;
 static uint32_t next_action;
-static uint32_t anchor_split;   // first action whose frame is relative to the anchor
-static uint32_t anchor_base;
-static uint8_t  anchor_wait;
+// anchors fire in file order; anchor n arms once anchor n-1 has fired
+static uint32_t num_anchors, anchors_fired, num_expects;
+static uint32_t anchor_start[KIT_SCRIPT_MAX_ANCHORS];  // first action of the anchor's section
+static uint32_t anchor_base[KIT_SCRIPT_MAX_ANCHORS];
+static int32_t  anchor_shift[KIT_SCRIPT_MAX_ANCHORS];  // "anchor <text> +N|-N"
+static char     anchor_text[KIT_SCRIPT_MAX_ANCHORS][KIT_SCRIPT_TEXT_LEN];
 static uint8_t  script_ended;
-static char     anchor_text[KIT_SCRIPT_TEXT_LEN];
 
 static uint32_t script_frame_now;
 static uint32_t script_last_boundary = 0xFFFFFFFFu;
@@ -58,6 +68,19 @@ static void (*capture_shot)(char *path);
 static void (*capture_burst)(char *prefix, uint32_t count);
 
 uint8_t kit_logframes;
+void (*kit_script_cmd_hook)(const char *line);
+void (*kit_script_exit_hook)(int code, uint32_t frame);
+void (*kit_frame_hook)(uint32_t finished_frame);
+void (*kit_kdebug_hook)(const char *msg, uint32_t frame);
+char *kit_out_dir;
+
+char *kit_out_path(const char *path)
+{
+	if (!kit_out_dir || !path || !*path || is_absolute_path((char *)path)) {
+		return strdup(path ? path : "");
+	}
+	return path_append(kit_out_dir, path);
+}
 
 static const char *button_names[NUM_GAMEPAD_BUTTONS] = {
 	[DPAD_UP] = "up", [DPAD_DOWN] = "down", [DPAD_LEFT] = "left", [DPAD_RIGHT] = "right",
@@ -102,13 +125,10 @@ static void script_free(void)
 	script_path = NULL;
 	num_actions = 0;
 	next_action = 0;
-	anchor_split = 0;
-	anchor_base = 0;
-	anchor_wait = 0;
+	num_anchors = anchors_fired = num_expects = 0;
 	script_ended = 0;
 	held = 0;
 	hold_frame = 0;
-	anchor_text[0] = 0;
 }
 
 void kit_script_set_hold(uint8_t on, uint32_t tail_frames)
@@ -178,24 +198,20 @@ static kit_action *push_action(uint32_t *cap)
 	return a;
 }
 
-uint8_t kit_script_load(const char *path)
+// Parse one file and append its actions. Returns 0 on success; on an error it has printed the
+// "KIT SCRIPT error" line and freed the script.
+static uint8_t parse_file(const char *path, uint32_t *cap, uint32_t *prev_frame, uint32_t *section_start, uint32_t *lineno_out)
 {
-	script_free();
-	if (!path || !*path) {
-		return 0;
-	}
 	FILE *f = fopen(path, "r");
 	if (!f) {
 		char line[KIT_SCRIPT_LINE_LEN];
 		snprintf(line, sizeof(line), "KIT SCRIPT error file=%s cannot open", path);
 		kit_emit_line(line);
+		script_free();
 		return 1;
 	}
-	script_path = strdup(path);
-
 	char raw[KIT_SCRIPT_LINE_LEN];
-	uint32_t lineno = 0, cap = 0, prev_frame = 0, section_start = 0;
-	uint8_t have_anchor = 0;
+	uint32_t lineno = 0;
 	while (fgets(raw, sizeof(raw), f))
 	{
 		lineno++;
@@ -205,16 +221,33 @@ uint8_t kit_script_load(const char *path)
 		}
 		if (!strncmp(line, "anchor", 6) && (line[6] == ' ' || line[6] == '\t')) {
 			char *text = trim(line + 6);
-			if (have_anchor || !*text || strlen(text) >= KIT_SCRIPT_TEXT_LEN) {
+			// optional trailing shift: "anchor <text> +N" / "-N"
+			int32_t shift = 0;
+			char *sp = strrchr(text, ' ');
+			char *tab = strrchr(text, '\t');
+			if (tab && (!sp || tab > sp)) {
+				sp = tab;
+			}
+			if (sp && (sp[1] == '+' || sp[1] == '-') && sp[2]) {
+				char *endp;
+				long v = strtol(sp + 1, &endp, 10);
+				if (!*endp) {
+					shift = (int32_t)v;
+					*sp = 0;
+					text = trim(text);
+				}
+			}
+			if (num_anchors == KIT_SCRIPT_MAX_ANCHORS || !*text || strlen(text) >= KIT_SCRIPT_TEXT_LEN) {
 				fclose(f);
-				script_error(path, lineno, "expected one 'anchor <text>' line");
+				script_error(path, lineno, "expected 'anchor <text> [+N|-N]' (at most 64 anchors)");
 				return 1;
 			}
-			have_anchor = 1;
-			anchor_split = num_actions;
-			section_start = num_actions;
-			prev_frame = 0;
-			snprintf(anchor_text, sizeof(anchor_text), "%s", text);
+			anchor_start[num_anchors] = num_actions;
+			anchor_shift[num_anchors] = shift;
+			snprintf(anchor_text[num_anchors], sizeof(anchor_text[0]), "%s", text);
+			num_anchors++;
+			*section_start = num_actions;
+			*prev_frame = 0;
 			continue;
 		}
 		char *frame_tok = strtok(line, " \t");
@@ -231,20 +264,23 @@ uint8_t kit_script_load(const char *path)
 			script_error(path, lineno, "frame is not a decimal number");
 			return 1;
 		}
-		if (num_actions > section_start && frame < prev_frame) {
+		if (num_actions > *section_start && frame < *prev_frame) {
 			fclose(f);
 			script_error(path, lineno, "frames must be non-decreasing");
 			return 1;
 		}
-		prev_frame = (uint32_t)frame;
+		*prev_frame = (uint32_t)frame;
+		uint8_t section = (uint8_t)num_anchors;
 
-		if (!strcmp(verb, "down") || !strcmp(verb, "up")) {
+		if (!strcmp(verb, "down") || !strcmp(verb, "up") || !strcmp(verb, "press")) {
 			char *port = strtok(NULL, " \t");
 			char *buttons = strtok(NULL, " \t");
+			char *len = verb[0] == 'p' ? strtok(NULL, " \t") : NULL;
 			uint16_t mask;
-			if (!port || !buttons) {
+			if (!port || !buttons || (verb[0] == 'p' && (!len || atoi(len) <= 0))) {
 				fclose(f);
-				script_error(path, lineno, "expected '<frame> down|up <port> <buttons>'");
+				script_error(path, lineno, verb[0] == 'p' ? "expected '<frame> press <port> <buttons> <frames>'"
+					: "expected '<frame> down|up <port> <buttons>'");
 				return 1;
 			}
 			if (!parse_buttons(buttons, &mask)) {
@@ -252,24 +288,49 @@ uint8_t kit_script_load(const char *path)
 				script_error(path, lineno, "unknown button name");
 				return 1;
 			}
-			kit_action *a = push_action(&cap);
+			kit_action *a = push_action(cap);
 			a->frame = (uint32_t)frame;
-			a->kind = verb[0] == 'd' ? KS_DOWN : KS_UP;
+			a->kind = verb[0] == 'u' ? KS_UP : KS_DOWN;
 			a->port = (uint8_t)atoi(port);
 			a->buttons = mask;
+			a->section = section;
 			snprintf(a->text, sizeof(a->text), "%s", buttons);
-		} else if (!strcmp(verb, "shot") || !strcmp(verb, "log") || !strcmp(verb, "vramdump")) {
+			if (verb[0] == 'p') {
+				// the release goes in frame order (load_files sorts each section)
+				kit_action *up = push_action(cap);
+				*up = actions[num_actions - 2];
+				up->kind = KS_UP;
+				up->frame = (uint32_t)frame + (uint32_t)atoi(len);
+			}
+		} else if (!strcmp(verb, "shot") || !strcmp(verb, "log") || !strcmp(verb, "vramdump")
+			|| !strcmp(verb, "cmd") || !strcmp(verb, "expect")) {
 			char *rest = strtok(NULL, "");
 			rest = rest ? trim(rest) : NULL;
 			if (!rest || !*rest || strlen(rest) >= KIT_SCRIPT_TEXT_LEN) {
 				fclose(f);
-				script_error(path, lineno, "expected '<frame> shot|log|vramdump <text>'");
+				script_error(path, lineno, "expected '<frame> shot|log|vramdump|cmd|expect <text>'");
 				return 1;
 			}
-			kit_action *a = push_action(&cap);
+			if (verb[0] == 'c' && (!strncmp(rest, "script", 6) && (!rest[6] || rest[6] == ' ' || rest[6] == '\t'))) {
+				fclose(f);
+				script_error(path, lineno, "'cmd script' is not allowed (use --script)");
+				return 1;
+			}
+			kit_action *a = push_action(cap);
 			a->frame = (uint32_t)frame;
-			a->kind = verb[0] == 's' ? KS_SHOT : verb[0] == 'l' ? KS_LOG : KS_VDUMP;
-			snprintf(a->text, sizeof(a->text), "%s", rest);
+			a->kind = verb[0] == 's' ? KS_SHOT : verb[0] == 'l' ? KS_LOG : verb[0] == 'v' ? KS_VDUMP
+				: verb[0] == 'c' ? KS_CMD : KS_EXPECT;
+			a->section = section;
+			if (a->kind == KS_SHOT || a->kind == KS_VDUMP) {
+				char *out = kit_out_path(rest);
+				snprintf(a->text, sizeof(a->text), "%s", out);
+				free(out);
+			} else {
+				snprintf(a->text, sizeof(a->text), "%s", rest);
+			}
+			if (a->kind == KS_EXPECT) {
+				num_expects++;
+			}
 		} else if (!strcmp(verb, "burst")) {
 			char *count = strtok(NULL, " \t");
 			char *prefix = strtok(NULL, "");
@@ -279,11 +340,27 @@ uint8_t kit_script_load(const char *path)
 				script_error(path, lineno, "expected '<frame> burst <count> <prefix>'");
 				return 1;
 			}
-			kit_action *a = push_action(&cap);
+			kit_action *a = push_action(cap);
 			a->frame = (uint32_t)frame;
 			a->kind = KS_BURST;
 			a->count = (uint32_t)atoi(count);
-			snprintf(a->text, sizeof(a->text), "%s", prefix);
+			a->section = section;
+			char *out = kit_out_path(prefix);
+			snprintf(a->text, sizeof(a->text), "%s", out);
+			free(out);
+		} else if (!strcmp(verb, "exit")) {
+			char *code = strtok(NULL, " \t");
+			long n = code ? strtol(code, &endp, 10) : 0;
+			if (code && (*endp || n < 0 || n > 99)) {
+				fclose(f);
+				script_error(path, lineno, "expected '<frame> exit [0-99]'");
+				return 1;
+			}
+			kit_action *a = push_action(cap);
+			a->frame = (uint32_t)frame;
+			a->kind = KS_EXIT;
+			a->count = (uint32_t)n;
+			a->section = section;
 		} else {
 			fclose(f);
 			script_error(path, lineno, "unknown action");
@@ -291,24 +368,64 @@ uint8_t kit_script_load(const char *path)
 		}
 	}
 	fclose(f);
+	*lineno_out = lineno;
+	return 0;
+}
+
+uint8_t kit_script_load_files(const char **paths, uint32_t num_paths)
+{
+	script_free();
+	if (!num_paths || !paths[0] || !*paths[0]) {
+		return 0;
+	}
+	// several files run as one script, in order (as if concatenated)
+	size_t len = 1;
+	for (uint32_t i = 0; i < num_paths; i++) {
+		len += strlen(paths[i]) + 1;
+	}
+	script_path = malloc(len);
+	script_path[0] = 0;
+	for (uint32_t i = 0; i < num_paths; i++) {
+		if (i) {
+			strcat(script_path, ",");
+		}
+		strcat(script_path, paths[i]);
+	}
+
+	uint32_t lineno = 0, cap = 0, prev_frame = 0, section_start = 0;
+	for (uint32_t i = 0; i < num_paths; i++) {
+		if (parse_file(paths[i], &cap, &prev_frame, &section_start, &lineno)) {
+			return 1;
+		}
+	}
+	const char *path = script_path;
 
 	if (!num_actions) {
 		script_error(path, lineno, "no actions");
 		return 1;
 	}
-	anchor_wait = have_anchor;
-	if (!have_anchor) {
-		anchor_split = num_actions;
+	// stable sort by frame within each section ("press" releases are out of order)
+	for (uint32_t i = 1; i < num_actions; i++) {
+		kit_action tmp = actions[i];
+		uint32_t j = i;
+		while (j > 0 && actions[j - 1].section == tmp.section && actions[j - 1].frame > tmp.frame) {
+			actions[j] = actions[j - 1];
+			j--;
+		}
+		if (j != i) {
+			actions[j] = tmp;
+		}
 	}
+	uint32_t absolute = num_anchors ? anchor_start[0] : num_actions;
 
 	char line[KIT_SCRIPT_LINE_LEN];
 	snprintf(line, sizeof(line), "KIT SCRIPT loaded file=%s actions=%u absolute=%u anchor=%s now=%u",
-		path, num_actions, anchor_split, have_anchor ? anchor_text : "-", script_frame_now);
+		path, num_actions, absolute, num_anchors ? anchor_text[0] : "-", script_frame_now);
 	kit_emit_line(line);
 	if (script_last_boundary == 0xFFFFFFFFu) {
 		// loaded before the first instruction (BLASTEM_CTRL_INIT): frame-0 actions are on time
 		kit_script_apply_due();
-	} else if (anchor_split && actions[0].frame <= script_frame_now) {
+	} else if (absolute && actions[0].frame <= script_frame_now) {
 		snprintf(line, sizeof(line), "KIT SCRIPT warn first=%u already passed (now=%u) -- not reproducible",
 			actions[0].frame, script_frame_now);
 		kit_emit_line(line);
@@ -316,19 +433,55 @@ uint8_t kit_script_load(const char *path)
 	return 0;
 }
 
+uint8_t kit_script_load(const char *path)
+{
+	return kit_script_load_files(&path, 1);
+}
+
+void kit_script_delete_outputs(void)
+{
+	char buf[KIT_SCRIPT_TEXT_LEN + 16];
+	for (uint32_t i = 0; i < num_actions; i++) {
+		if (actions[i].kind == KS_SHOT) {
+			remove(actions[i].text);
+		} else if (actions[i].kind == KS_BURST) {
+			for (uint32_t n = 0; n < actions[i].count; n++) {
+				snprintf(buf, sizeof(buf), "%s%05u.png", actions[i].text, n);
+				remove(buf);
+			}
+		}
+	}
+}
+
+uint8_t kit_script_finished(uint32_t *last_frame)
+{
+	*last_frame = hold_frame;
+	return num_actions && script_ended;
+}
+
 void kit_script_kdebug(const char *msg, uint32_t frame)
 {
-	if (!anchor_wait || !strstr(msg, anchor_text)) {
+	if (kit_kdebug_hook) {
+		kit_kdebug_hook(msg, frame);
+	}
+	if (num_expects) {
+		for (uint32_t i = next_action; i < num_actions; i++) {
+			if (actions[i].kind == KS_EXPECT && !actions[i].seen && strstr(msg, actions[i].text)) {
+				actions[i].seen = 1;
+			}
+		}
+	}
+	if (anchors_fired >= num_anchors || !strstr(msg, anchor_text[anchors_fired])) {
 		return;
 	}
-	anchor_wait = 0;
-	anchor_base = frame;
+	uint32_t n = anchors_fired++;
+	anchor_base[n] = frame;
 	char line[KIT_SCRIPT_LINE_LEN];
 	snprintf(line, sizeof(line), "KIT SCRIPT anchor frame=%u text=%s dropped=%u",
-		frame, anchor_text, anchor_split - next_action);
+		frame, anchor_text[n], anchor_start[n] > next_action ? anchor_start[n] - next_action : 0);
 	kit_emit_line(line);
-	if (next_action < anchor_split) {
-		next_action = anchor_split;
+	if (next_action < anchor_start[n]) {
+		next_action = anchor_start[n];
 	}
 }
 
@@ -387,6 +540,32 @@ static void apply_action(kit_action *a, uint32_t target)
 		snprintf(line, sizeof(line), "KIT SCRIPT frame=%u at=%u vramdump %s",
 			script_frame_now, target, a->text);
 		break;
+	case KS_CMD:
+		snprintf(line, sizeof(line), "KIT SCRIPT frame=%u at=%u cmd %s",
+			script_frame_now, target, a->text);
+		kit_emit_line(line);
+		if (kit_script_cmd_hook) {
+			kit_script_cmd_hook(a->text);
+		}
+		return;
+	case KS_EXPECT:
+		// "by <frame>": a KDEBUG line from any frame before this one
+		snprintf(line, sizeof(line), "KIT SCRIPT frame=%u at=%u expect %s %s",
+			script_frame_now, target, a->seen ? "ok" : "fail", a->text);
+		kit_emit_line(line);
+		if (!a->seen && kit_script_exit_hook) {
+			kit_script_exit_hook(100, script_frame_now);
+		}
+		return;
+	case KS_EXIT:
+		snprintf(line, sizeof(line), "KIT SCRIPT frame=%u at=%u exit %u",
+			script_frame_now, target, a->count);
+		kit_emit_line(line);
+		// at the end of this frame, after its shots
+		if (kit_script_exit_hook) {
+			kit_script_exit_hook((int)a->count, script_frame_now);
+		}
+		return;
 	default:
 		snprintf(line, sizeof(line), "KIT SCRIPT frame=%u at=%u log %s",
 			script_frame_now, target, a->text);
@@ -405,12 +584,13 @@ static void kit_script_apply_due(void)
 	{
 		kit_action *a = &actions[next_action];
 		uint32_t target;
-		if (next_action < anchor_split) {
+		if (!a->section) {
 			target = a->frame;
-		} else if (anchor_wait) {
+		} else if (a->section > anchors_fired) {
 			break;
 		} else {
-			target = anchor_base + a->frame;
+			int64_t t = (int64_t)anchor_base[a->section - 1] + anchor_shift[a->section - 1] + a->frame;
+			target = t < 0 ? 0 : (uint32_t)t;
 		}
 		if (target > script_frame_now) {
 			break;
@@ -448,5 +628,8 @@ void kit_script_frame(uint32_t finished_frame)
 			current_system->paused = 1;
 			system_request_exit(current_system, 0);
 		}
+	}
+	if (kit_frame_hook) {
+		kit_frame_hook(finished_frame);
 	}
 }

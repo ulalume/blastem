@@ -1,0 +1,5 @@
+# shot of the green screen, START via press, checked with expect
+anchor READY
+10 shot shot.png
+20 press 1 start 3
+40 expect START

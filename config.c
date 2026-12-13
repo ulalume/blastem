@@ -793,7 +793,7 @@ void machine_freeze(tern_node *config, debug_callback callback, void *data, char
 			va_start(args, format);
 			log_msg(format, FATAL, args);
 			va_end(args);
-			exit(1);
+			exit(freeze_exit_code);
 			break;
 #if !defined(DISABLE_NUKLEAR) && !defined(IS_LIB)
 		case CHOICE_ASK:
