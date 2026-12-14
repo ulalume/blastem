@@ -63,6 +63,8 @@ extern void (*kit_script_cmd_hook)(const char *line);
 extern void (*kit_script_exit_hook)(int code, uint32_t frame);
 extern void (*kit_frame_hook)(uint32_t finished_frame);
 extern void (*kit_kdebug_hook)(const char *msg, uint32_t frame);
+// --snap-stable: while kit_display_watch is set, the VDP sets kit_display_seen at each active line with display on.
+extern uint8_t kit_display_watch, kit_display_seen;
 
 // Per-frame hook, called from vdp_update_per_frame_debug() with the frame that just finished.
 void kit_script_frame(uint32_t finished_frame);

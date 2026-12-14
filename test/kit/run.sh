@@ -32,8 +32,11 @@ run 100 no-script $H --script missing.script screen.bin
 printf '10 log held\n' > "$T/hold.script"; printf 'script %s/hold.script\nscriptend hold\n' "$T" > "$T/hold.init"
 run 0 init-hold $H --init "$T/hold.init" hang.bin
 grep -q "KIT SCRIPT hold frame=10" "$T/init-hold.log"; check init-hold-line 0 $?
-run 0 snap $H --snap-stable "$T/snap.png" screen.bin
-check snap-png "$SHOT_SHA" "$(sha "$T/snap.png" 2>/dev/null)"
+# --snap-stable skips the display-off and one-colour frames
+run 0 snap $H --snap-stable "$T/snap.png" blank.bin
+check snap-png 829ca98313cedab9ea0d8527113b33a813e6d024e24185398db19d8ddb786511 "$(sha "$T/snap.png" 2>/dev/null)"
+run 124 snap-one-colour $H --timeout 60 --snap-stable "$T/none.png" screen.bin
+[ ! -f "$T/none.png" ]; check snap-none 0 $?
 run 0 prof-out $H --script shot.script --prof-out kit.txt --out "$T" screen.bin
 grep -q "^KIT SCRIPT" "$T/shot.log" && ! grep -q "^KIT" "$T/prof-out.log" && grep -q "^KIT SCRIPT" "$T/kit.txt"; check prof-out-file 0 $?
 printf 'total 1000 1%%\nn 7 exact last\n' > "$T/base-ok.txt"

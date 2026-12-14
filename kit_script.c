@@ -72,6 +72,7 @@ void (*kit_script_cmd_hook)(const char *line);
 void (*kit_script_exit_hook)(int code, uint32_t frame);
 void (*kit_frame_hook)(uint32_t finished_frame);
 void (*kit_kdebug_hook)(const char *msg, uint32_t frame);
+uint8_t kit_display_watch, kit_display_seen;
 char *kit_out_dir;
 
 char *kit_out_path(const char *path)

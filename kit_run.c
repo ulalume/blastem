@@ -90,7 +90,8 @@ static const char help_text[] =
 	"  --out DIR             relative shot/burst/vramdump/--snap-stable/--prof-out paths go to DIR;\n"
 	"                        the script's shot PNGs are deleted before the run\n"
 	"  --tail N              headless: exit N frames after the scripts' last action (default 30)\n"
-	"  --snap-stable FILE    save the first frame that stayed identical for K frames, exit 0\n"
+	"  --snap-stable FILE    save the first frame that stayed identical for K frames, exit 0;\n"
+	"                        blank frames (display off or one colour) are not counted\n"
 	"  --stable-frames K     K for --snap-stable (default 10)\n"
 	"  --prof-out FILE       KIT lines (PROF, VHASH, SCRIPT, ...) to FILE instead of stdout\n"
 	"  --init FILE           control commands run before the first instruction (BLASTEM_CTRL_INIT)\n"
@@ -284,6 +285,7 @@ int kit_run_parse(int argc, char **argv, int i)
 		tail = (int32_t)parse_count(name, val, 0, &secs);
 	} else if (!strcmp(name, "--snap-stable")) {
 		snap_path = strdup(val);
+		kit_display_watch = 1;
 	} else if (!strcmp(name, "--stable-frames")) {
 		stable_frames = parse_count(name, val, 0, &secs);
 		if (!stable_frames) {
@@ -788,11 +790,32 @@ static uint64_t frame_hash(pixel_t *buffer, int width, int height, int pitch)
 	return h ^ ((uint64_t)width << 48) ^ ((uint64_t)height << 32);
 }
 
+static uint8_t one_colour(pixel_t *buffer, int width, int height, int pitch)
+{
+	pixel_t c = buffer[0];
+	for (int y = 0; y < height; y++) {
+		const pixel_t *row = (const pixel_t *)((const uint8_t *)buffer + (size_t)y * pitch);
+		for (int x = 0; x < width; x++) {
+			if (row[x] != c) {
+				return 0;
+			}
+		}
+	}
+	return 1;
+}
+
 void kit_run_frame_pixels(pixel_t *buffer, int width, int height, int pitch)
 {
 	static uint64_t last;
 	static uint32_t same;
 	if (!snap_path || snap_done) {
+		return;
+	}
+	// headless frames arrive on the emulation thread right after the frame's last line
+	uint8_t display = kit_display_seen;
+	kit_display_seen = 0;
+	if (!display || one_colour(buffer, width, height, pitch)) {
+		same = 0;
 		return;
 	}
 	uint64_t h = frame_hash(buffer, width, height, pitch);

@@ -2,6 +2,7 @@
 | 0 pass: ROMTEST_EXIT 0   1 fail: ROMTEST_EXIT 1   2 hang: no exit line
 | 3 screen: green backdrop, prints READY, then waits for START on pad 1 and prints START
 | 4 bench: BENCH lines, then ROMTEST_EXIT 0   5 freeze: unmapped VDP read
+| 6 blank: 20 frames display off (red/blue backdrop), 20 frames display on (green only), then a white tile
 	.equ VDP_DATA, 0xC00000
 	.equ VDP_CTRL, 0xC00004
 
@@ -65,6 +66,34 @@ start:
 	bsr.s print
 	.elseif MODE == 5
 	move.w 0xC00020, d0
+	.elseif MODE == 6
+	moveq #19, d2
+5:	moveq #0xE0-256, d1
+	bsr wait_line
+	move.l #0xC0000000, VDP_CTRL
+	move.w #0x000E, VDP_DATA     | red from line 0xE0
+	moveq #0x70, d1
+	bsr wait_line
+	move.l #0xC0000000, VDP_CTRL
+	move.w #0x0E00, VDP_DATA     | blue from line 0x70
+	dbra d2, 5b
+	move.l #0xC0000000, VDP_CTRL
+	move.w #0x00E0, VDP_DATA     | green
+	move.w #0x8144, VDP_CTRL     | display on
+	moveq #19, d2
+6:	moveq #0xE0-256, d1
+	bsr wait_line
+	dbra d2, 6b
+	move.w #0x8F02, VDP_CTRL     | autoincrement 2
+	move.w #0x8230, VDP_CTRL     | plane A at 0xC000
+	move.l #0xC0020000, VDP_CTRL | CRAM 1
+	move.w #0x0EEE, VDP_DATA     | white
+	move.l #0x40200000, VDP_CTRL | VRAM 0x20: tile 1
+	moveq #15, d0
+7:	move.w #0x1111, VDP_DATA
+	dbra d0, 7b
+	move.l #0x42940003, VDP_CTRL | VRAM 0xC294: plane A row 10, column 10
+	move.w #1, VDP_DATA
 	.endif
 idle:
 	bra.s idle
@@ -78,6 +107,16 @@ print:
 	bra.s print
 4:	move.w #0x9E00, VDP_CTRL
 	rts
+
+	.if MODE == 6
+| wait for the start of V counter line d1.b
+wait_line:
+	cmp.b 0xC00008, d1
+	beq.s wait_line
+1:	cmp.b 0xC00008, d1
+	bne.s 1b
+	rts
+	.endif
 
 msg_pass:  .asciz "ROMTEST_EXIT 0"
 msg_fail:  .asciz "ROMTEST_EXIT 1"
