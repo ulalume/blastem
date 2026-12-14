@@ -11,6 +11,9 @@ name: build
 # (`gh workflow run build.yml --ref <branch> -f publish=false`). Every platform is
 # built and packaged the same way, the packages are kept as workflow artifacts,
 # and no release or tag is created or changed.
+#
+# Every platform runs the smoke tests (test/kit/run.sh) on its packaged binary;
+# a failure fails the run, and `publish` waits for all of them.
 
 on:
   push:
@@ -175,6 +178,12 @@ jobs:
               vtool -show-build "$b" 2>/dev/null | grep -E "platform|minos" || true
             done
             codesign --force --deep -s - "$APP" || true
+            # The x86_64 build runs under Rosetta.
+            if [ "$arch" = arm64 ] || arch -x86_64 true 2>/dev/null; then
+              test/kit/run.sh "$PWD/$APP/Contents/MacOS/blastem"
+            else
+              echo "Rosetta unavailable: x86_64 smoke tests skipped"
+            fi
             ditto -c -k --sequesterRsrc --keepParent "$APP" "BlastEm-macOS-$arch-${ver}.zip"
             ls -la "BlastEm-macOS-$arch-${ver}.zip"
           }
@@ -228,6 +237,8 @@ jobs:
           patchelf --set-rpath '$ORIGIN/lib' "$dir/blastem"
           tar czf "${dir}.tar.gz" "$dir"
           ls -la "${dir}.tar.gz"
+      - name: Smoke tests
+        run: test/kit/run.sh "$PWD"/blastem-linux-${{ matrix.arch }}-*/blastem
       - name: Upload to release
         if: needs.release.outputs.tag != ''
         env:
@@ -286,16 +297,37 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ needs.release.outputs.tag }}" blastem-win64-*.zip --clobber --repo "${{ github.repository }}"
-      - name: Keep as workflow artifact (build check)
-        if: needs.release.outputs.tag == ''
+      # Always kept: the windows-smoke job below runs this package.
+      - name: Keep as workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: windows
           path: blastem-win64-*.zip
 
+  # Smoke tests of the Windows package on a real Windows runner (Git Bash).
+  windows-smoke:
+    needs: windows
+    runs-on: windows-latest
+    steps:
+      # Keep test/kit's text files LF.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: test/kit
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: pkg
+      - name: Unpack
+        shell: pwsh
+        run: Expand-Archive -Path pkg/blastem-win64-*.zip -DestinationPath pkg
+      - name: Smoke tests
+        shell: bash
+        run: test/kit/run.sh "$PWD"/pkg/blastem-win64-*/blastem.exe
+
   # Publish the release and mark it Latest only after every platform succeeded.
   publish:
-    needs: [release, macos, linux, windows]
+    needs: [release, macos, linux, windows-smoke]
     if: needs.release.outputs.tag != ''
     runs-on: ubuntu-latest
     steps:
