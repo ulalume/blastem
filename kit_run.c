@@ -137,7 +137,7 @@ static int send_commands(const char *path, const char *cmds)
 	socket_init();
 	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0 || connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-		fprintf(stderr, "blastem: cannot connect to %s\n", path);
+		fprintf(stderr, "blastem: cannot connect to %s (err %d)\n", path, socket_last_error());
 		if (fd >= 0) {
 			socket_close(fd);
 		}

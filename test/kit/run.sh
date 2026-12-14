@@ -9,7 +9,9 @@ SHOT_SHA=45d27ae71cbeb9dac74c2a7281dd1d5815e73b2905149b120b551b02d362a930
 fails=0
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -c1-64; else shasum -a 256 "$1" | cut -c1-64; fi; }
 check() { # name expected actual
-	if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: expected $2, got $3"; fails=$((fails + 1)); fi
+	if [ "$2" = "$3" ]; then echo "ok   $1"; return; fi
+	echo "FAIL $1: expected $2, got $3"; fails=$((fails + 1))
+	[ -f "$T/$1.log" ] && tail -n 5 "$T/$1.log" | sed 's/^/     /'
 }
 run() { # expected-exit name args...
 	want=$1; name=$2; shift 2
@@ -47,8 +49,12 @@ grep -q "^total  *1000  *1%" "$T/new.txt"; check bench-write-file 0 $?
 # together cancel out), the script then exits 7
 "$B" $H --ctrl "$T/ctl" --script send.script --timeout 6000 screen.bin >"$T/send-run.log" 2>&1 &
 pid=$!
-i=0; while [ ! -S "$T/ctl" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
-"$B" --send "$T/ctl" "frame; pad 1 down start"; check send "exit 0" "exit $?"
+# retry until the instance listens (no test -S: Git Bash may not see Windows AF_UNIX sockets)
+i=0; while :; do
+	"$B" --send "$T/ctl" "frame; pad 1 down start" >"$T/send.log" 2>&1; r=$?
+	{ [ $r = 0 ] || [ $i -ge 50 ]; } && break; sleep 0.1; i=$((i + 1))
+done
+check send "exit 0" "exit $r"
 wait $pid; check send-run "exit 7" "exit $?"
 # stale ROM: a Makefile newer than the ROM
 mkdir -p "$T/proj/out"; cp pass.bin "$T/proj/out/rom.bin"; touch -t 202001010000 "$T/proj/out/rom.bin"; touch "$T/proj/Makefile"
