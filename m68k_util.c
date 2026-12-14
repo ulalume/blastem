@@ -229,7 +229,7 @@ static void divs(m68k_context *context, uint32_t dividend_reg, uint32_t divisor)
 	}
 	context->nflag = (quotient & 0x8000) ? 128 : 0;
 	context->zflag = quotient == 0;
-	//V was cleared above, C is cleared by the generated machine code
+	//V was cleared above, C is cleared in m68k.cpu
 	context->cycles += cycles * context->opts->gen.clock_divider;
 	context->dregs[dividend_reg] = dividend | quotient;
 }
