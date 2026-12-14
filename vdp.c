@@ -3153,6 +3153,9 @@ void vdp_force_update_framebuffer(vdp_context *context)
 static void advance_output_line(vdp_context *context)
 {
 	kit_prof_scanline(context); // rotating-line PC sample for the HUD idle detector (cheap early-out)
+	if (kit_display_watch && context->state != INACTIVE && (context->regs[REG_MODE_2] & BIT_DISP_EN)) {
+		kit_display_seen = 1;
+	}
 	record_line_mode(context); //the row that just finished, in the mode that finished it
 	//This function is kind of gross because of the need to deal with vertical border busting via mode changes
 	uint16_t lines_max = context->inactive_start + context->border_bot + context->border_top;
