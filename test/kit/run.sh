@@ -21,6 +21,7 @@ run() { # expected-exit name args...
 H="--headless --no-stale-check"
 run 0 pass $H pass.bin
 run 1 fail $H fail.bin
+run 0 divu $H divu.bin
 run 124 timeout $H --timeout 120 hang.bin
 run 101 freeze $H freeze.bin
 run 0 shot $H --script shot.script --out "$T" screen.bin

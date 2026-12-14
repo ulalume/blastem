@@ -1232,6 +1232,7 @@ m68k_save_dst
 	invalid M 7 R 7
 	m68k_fetch_src_ea M R 1
 	
+	update_flags C0
 	if src = 0
 		cycles 4
 		update_flags N0Z0V0
@@ -1250,6 +1251,7 @@ m68k_save_dst
 	local tmp 32
 	m68k_fetch_src_ea M R 1
 	
+	update_flags C0
 	if src = 0
 		cycles 4
 		update_flags N0Z0V0
