@@ -108,7 +108,7 @@ static void divu(m68k_context *context, uint32_t dividend_reg, uint32_t divisor)
 	uint8_t force = 0;
 	uint16_t bit = 0;
 	uint32_t cycles = 2;
-	if (divisor_shift < dividend) {
+	if (divisor_shift <= dividend) {
 		context->nflag = 128;
 		context->zflag = 0;
 		context->vflag = 128;

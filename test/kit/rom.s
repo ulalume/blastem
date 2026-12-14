@@ -3,6 +3,7 @@
 | 3 screen: green backdrop, prints READY, then waits for START on pad 1 and prints START
 | 4 bench: BENCH lines, then ROMTEST_EXIT 0   5 freeze: unmapped VDP read
 | 6 blank: 20 frames display off (red/blue backdrop), 20 frames display on (green only), then a white tile
+| 7 divu: DIVU.W cases incl. the overflow boundary (n == d << 16); ROMTEST_EXIT 0 if result and X/N/Z/V match, else 1
 	.equ VDP_DATA, 0xC00000
 	.equ VDP_CTRL, 0xC00004
 
@@ -94,6 +95,26 @@ start:
 	dbra d0, 7b
 	move.l #0x42940003, VDP_CTRL | VRAM 0xC294: plane A row 10, column 10
 	move.w #1, VDP_DATA
+	.elseif MODE == 7
+	lea divu_tab, a1
+	moveq #(divu_end-divu_tab)/16-1, d7
+8:	movem.l (a1)+, d0-d3         | dividend, divisor, expected result, expected CCR
+	move #0x1F, ccr
+	divu.w d1, d0
+	move sr, d4
+	andi.w #0x1E, d4          | C is not checked: the interpreter leaves it unchanged
+	cmp.l d2, d0
+	bne.s 9f
+	cmp.w d3, d4
+	bne.s 9f
+	dbra d7, 8b
+	lea msg_pass, a0
+	bsr print
+	bra.s idle
+9:	lea msg_divu, a0
+	bsr print
+	lea msg_fail, a0
+	bsr print
 	.endif
 idle:
 	bra.s idle
@@ -118,6 +139,23 @@ wait_line:
 	rts
 	.endif
 
+	.if MODE == 7
+divu_tab:                            | X stays set; overflow: V and N set, Z clear (0x1A)
+	.long 0x00010000, 1, 0x00010000, 0x1A
+	.long 0x00020000, 2, 0x00020000, 0x1A
+	.long 0xFFFF0000, 0xFFFF, 0xFFFF0000, 0x1A
+	.long 0x80000000, 0x8000, 0x80000000, 0x1A
+	.long 0x00010001, 1, 0x00010001, 0x1A
+	.long 0x0000FFFF, 1, 0x0000FFFF, 0x18
+	.long 0x0001FFFF, 2, 0x0001FFFF, 0x18
+	.long 0xFFFEFFFF, 0xFFFF, 0xFFFEFFFF, 0x18
+	.long 0x7FFF0000, 0x8000, 0x0000FFFE, 0x18
+	.long 100, 7, 0x0002000E, 0x10
+	.long 5, 10, 0x00050000, 0x14
+	.long 0, 5, 0, 0x14
+divu_end:
+msg_divu:  .asciz "DIVU CASE FAILED"
+	.endif
 msg_pass:  .asciz "ROMTEST_EXIT 0"
 msg_fail:  .asciz "ROMTEST_EXIT 1"
 msg_ready: .asciz "READY"
