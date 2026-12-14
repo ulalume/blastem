@@ -1,9 +1,8 @@
 #ifndef KIT_PROF_H_
 #define KIT_PROF_H_
 
-// host-side observation helpers. These move two kinds of measurement that
-// used to cost ROM cycles (getSubTick brackets, per-frame VRAM/CRAM hashing) into the
-// emulator, where they cannot perturb the deterministic emulated timing:
+// Host-side observation helpers: cycle profiling and VRAM/CRAM hashing done in the emulator,
+// so they cost the ROM no cycles and cannot perturb the emulated timing:
 //
 //   * PC-bracket cycle profiler: named [start,end) PC brackets registered as breakpoints;
 //     per frame we emit the accumulated 68K cycles and hit count for each bracket.
@@ -165,7 +164,11 @@ void kit_count_off(void);
 // Write the counts to path now. Returns 0 on success.
 uint8_t kit_count_dump(const char *path);
 
-// Print one "KIT ..." line on the same stream as the KDEBUG output in vdp.c.
+// Print one "KIT ..." line on the same stream as the KDEBUG output in vdp.c, or to kit_line_file
+// when set (--prof-out). kit_line_tap, when set, sees every line first (--bench, exit codes).
 void kit_emit_line(const char *line);
+#include <stdio.h>
+extern FILE *kit_line_file;
+extern void (*kit_line_tap)(const char *line);
 
 #endif //KIT_PROF_H_

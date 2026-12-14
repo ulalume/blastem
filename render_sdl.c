@@ -14,6 +14,7 @@
 #include "bindings.h"
 #include "ctrl_fifo.h"
 #include "kit_prof.h"
+#include "kit_run.h"
 #include "util.h"
 #include "paths.h"
 #include "ppm.h"
@@ -99,6 +100,8 @@ enum {
 
 static uint8_t sync_src;
 static uint8_t unthrottled;
+// --headless: no window, no GL, the dummy audio driver; frames go to texture_buf as in the GL path
+static uint8_t headless_video;
 static uint32_t min_buffered;
 
 pixel_t **frame_buffers;
@@ -1336,16 +1339,44 @@ void render_force_cursor(uint8_t force)
 }
 
 static uint8_t vsync_enabled;
+static void read_overscan(void)
+{
+	tern_node *video = tern_find_node(config, "video");
+	if (video)
+	{
+		for (int i = 0; i < NUM_VID_STD; i++)
+		{
+			tern_node *std_settings = tern_find_node(video, vid_std_names[i]);
+			if (std_settings) {
+				char *val = tern_find_path_default(std_settings, "overscan\0top\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
+				if (val) {
+					overscan_top[i] = atoi(val);
+				}
+				val = tern_find_path_default(std_settings, "overscan\0bottom\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
+				if (val) {
+					overscan_bot[i] = atoi(val);
+				}
+				val = tern_find_path_default(std_settings, "overscan\0left\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
+				if (val) {
+					overscan_left[i] = atoi(val);
+				}
+				val = tern_find_path_default(std_settings, "overscan\0right\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
+				if (val) {
+					overscan_right[i] = atoi(val);
+				}
+			}
+		}
+	}
+}
+
 static void window_setup(void)
 {
 	uint32_t flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
 	if (is_fullscreen) {
 		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 	}
-	// BLASTEM_HIDDEN_WINDOW=1 creates the window hidden. Automated runs (genesis-kit)
-	// drive the emulator through the control socket and save screenshots from the
-	// frame buffer, so they never need to see it. SDL_MAC_BACKGROUND_APP alone only
-	// keeps the focus: the window still opens above the other apps' windows.
+	// BLASTEM_HIDDEN_WINDOW=1 creates the window hidden (input and screenshots go through the socket).
+	// SDL_MAC_BACKGROUND_APP alone only keeps the focus: the window still opens above other windows.
 	const char *hidden = getenv("BLASTEM_HIDDEN_WINDOW");
 	if (hidden && *hidden && strcmp(hidden, "0")) {
 		flags |= SDL_WINDOW_HIDDEN;
@@ -1385,32 +1416,7 @@ static void window_setup(void)
 	}
 	vsync_enabled = strcmp(vsync, "off");
 
-	tern_node *video = tern_find_node(config, "video");
-	if (video)
-	{
-		for (int i = 0; i < NUM_VID_STD; i++)
-		{
-			tern_node *std_settings = tern_find_node(video, vid_std_names[i]);
-			if (std_settings) {
-				char *val = tern_find_path_default(std_settings, "overscan\0top\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
-				if (val) {
-					overscan_top[i] = atoi(val);
-				}
-				val = tern_find_path_default(std_settings, "overscan\0bottom\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
-				if (val) {
-					overscan_bot[i] = atoi(val);
-				}
-				val = tern_find_path_default(std_settings, "overscan\0left\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
-				if (val) {
-					overscan_left[i] = atoi(val);
-				}
-				val = tern_find_path_default(std_settings, "overscan\0right\0", (tern_val){.ptrval = NULL}, TVAL_PTR).ptrval;
-				if (val) {
-					overscan_right[i] = atoi(val);
-				}
-			}
-		}
-	}
+	read_overscan();
 	render_gl = 0;
 
 #ifndef DISABLE_OPENGL
@@ -1502,6 +1508,27 @@ void render_init(int width, int height, char * title, uint8_t fullscreen)
 	//but setting this makes it more consistent with how high DPI support works on other platforms
 	SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1");
 #endif
+	if (headless_video) {
+		// no video subsystem (works without a display); SDL's dummy audio driver keeps the audio-sync path
+		SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+		if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS) < 0) {
+			fatal_error("Unable to init SDL: %s\n", SDL_GetError());
+		}
+		atexit(SDL_Quit);
+		caption = title;
+		sync_src = SYNC_AUDIO;
+		vsync_enabled = 0;
+		unthrottled = 1;
+		read_overscan();
+		render_gl = 0;
+		texture_init = 1;
+		audio_mutex = SDL_CreateMutex();
+		audio_ready = SDL_CreateCond();
+		init_audio();
+		render_set_video_standard(VID_NTSC);
+		atexit(render_quit);
+		return;
+	}
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) < 0) {
 		fatal_error("Unable to init SDL: %s\n", SDL_GetError());
 	}
@@ -1736,6 +1763,11 @@ static uint32_t set_frame_repeat_skip(int effective_source_hz)
 	source_frame_count = frame_repeat[0];
 	max_repeat++;
 	return max_repeat;
+}
+
+void render_set_headless(void)
+{
+	headless_video = 1;
 }
 
 void render_set_unthrottled(uint8_t on)
@@ -2209,6 +2241,10 @@ pixel_t *locked_pixels;
 uint32_t locked_pitch;
 pixel_t *render_get_framebuffer(uint8_t which, int *pitch)
 {
+	if (headless_video) {
+		*pitch = PITCH_BYTES(LINEBUF_SIZE);
+		return which <= FRAMEBUFFER_EVEN ? texture_buf : NULL;
+	}
 	if (sync_src == SYNC_AUDIO_THREAD || sync_src == SYNC_EXTERNAL) {
 		*pitch = PITCH_BYTES(LINEBUF_SIZE);
 		pixel_t *buffer;
@@ -2341,12 +2377,41 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 				debug_message("Saving screenshot to %s\n", screenshot_path);
 			} else {
 				warning("Failed to open screenshot file %s for writing\n", screenshot_path);
+				kit_run_capture_failed(screenshot_path);
 			}
 			free(screenshot_path);
 			screenshot_path = NULL;
 		}
 		interlaced = last_field != which;
 		buffer += overscan_left[video_standard] + PITCH_PIXEL_T(LINEBUF_SIZE) * overscan_top[video_standard];
+	}
+	if (which <= FRAMEBUFFER_EVEN && (render_gl || headless_video)) {
+		kit_run_frame_pixels(buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
+	}
+	if (headless_video) {
+		if (screenshot_file) {
+#ifndef DISABLE_ZLIB
+			if (!strcasecmp(ext, "png")) {
+				free(ext);
+				save_png(screenshot_file, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
+			} else {
+				free(ext);
+#endif
+				save_ppm(screenshot_file, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
+#ifndef DISABLE_ZLIB
+			}
+#endif
+			fclose(screenshot_file);
+		}
+		if (which <= FRAMEBUFFER_EVEN) {
+			last_height = height;
+			last_field = which;
+			if (!events_processed) {
+				process_events();
+			}
+			events_processed = 0;
+		}
+		return;
 	}
 #ifndef DISABLE_OPENGL
 	if (render_gl && which <= FRAMEBUFFER_EVEN) {
@@ -2675,6 +2740,13 @@ void render_set_frame_presented_fun(ui_render_fun fun)
 void render_update_display()
 {
 	static uint8_t last_was_paused;
+	if (headless_video) {
+		if (!events_processed) {
+			process_events();
+		}
+		events_processed = 0;
+		return;
+	}
 	if (current_system) {
 		if (current_system->paused && !last_was_paused) {
 			if (!fps_caption) {

@@ -1,0 +1,68 @@
+#!/bin/sh
+# Smoke tests of the test-run options: test/kit/run.sh BLASTEM. Exit 1 if any check fails.
+# The ROMs come from rom.s (build.sh). PNG hashes are fixed: BlastEm bundles zlib.
+B="$1"
+[ -x "$B" ] || { echo "usage: $0 BLASTEM" >&2; exit 2; }
+cd "$(dirname "$0")"
+T=out; rm -rf "$T"; mkdir -p "$T"
+SHOT_SHA=45d27ae71cbeb9dac74c2a7281dd1d5815e73b2905149b120b551b02d362a930
+fails=0
+sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -c1-64; else shasum -a 256 "$1" | cut -c1-64; fi; }
+check() { # name expected actual
+	if [ "$2" = "$3" ]; then echo "ok   $1"; return; fi
+	echo "FAIL $1: expected $2, got $3"; fails=$((fails + 1))
+	[ -f "$T/$1.log" ] && tail -n 5 "$T/$1.log" | sed 's/^/     /'
+}
+run() { # expected-exit name args...
+	want=$1; name=$2; shift 2
+	"$B" "$@" >"$T/$name.log" 2>&1
+	check "$name" "exit $want" "exit $?"
+}
+H="--headless --no-stale-check"
+run 0 pass $H pass.bin
+run 1 fail $H fail.bin
+run 124 timeout $H --timeout 120 hang.bin
+run 101 freeze $H freeze.bin
+run 0 shot $H --script shot.script --out "$T" screen.bin
+check shot-png "$SHOT_SHA" "$(sha "$T/shot.png" 2>/dev/null)"
+grep -q "KIT SCRIPT .* expect ok START" "$T/shot.log"; check expect-ok 0 $?
+run 100 expect-fail $H --script expect-fail.script screen.bin
+run 100 bad-script $H --script bad.script screen.bin
+run 100 no-script $H --script missing.script screen.bin
+printf '10 log held\n' > "$T/hold.script"; printf 'script %s/hold.script\nscriptend hold\n' "$T" > "$T/hold.init"
+run 0 init-hold $H --init "$T/hold.init" hang.bin
+grep -q "KIT SCRIPT hold frame=10" "$T/init-hold.log"; check init-hold-line 0 $?
+run 0 snap $H --snap-stable "$T/snap.png" screen.bin
+check snap-png "$SHOT_SHA" "$(sha "$T/snap.png" 2>/dev/null)"
+run 0 prof-out $H --script shot.script --prof-out kit.txt --out "$T" screen.bin
+grep -q "^KIT SCRIPT" "$T/shot.log" && ! grep -q "^KIT" "$T/prof-out.log" && grep -q "^KIT SCRIPT" "$T/kit.txt"; check prof-out-file 0 $?
+printf 'total 1000 1%%\nn 7 exact last\n' > "$T/base-ok.txt"
+printf 'total 900 1%%\n' > "$T/base-bad.txt"
+printf 'total 1000 1%%\nnope 1 exact\n' > "$T/base-key.txt"
+run 0 bench-ok $H --bench "$T/base-ok.txt" bench.bin
+run 102 bench-bad $H --bench "$T/base-bad.txt" bench.bin
+run 100 bench-key $H --bench "$T/base-key.txt" bench.bin
+run 100 bench-none $H --bench "$T/none.txt" bench.bin
+run 0 bench-write $H --bench "$T/new.txt" --bench-write bench.bin
+grep -q "^total  *1000  *1%" "$T/new.txt"; check bench-write-file 0 $?
+# --ctrl / --send: START from the socket (commands apply between frames: a down and an up sent
+# together cancel out), the script then exits 7
+"$B" $H --ctrl "$T/ctl" --script send.script --timeout 6000 screen.bin >"$T/send-run.log" 2>&1 &
+pid=$!
+# retry until the instance listens (no test -S: Git Bash may not see Windows AF_UNIX sockets)
+i=0; while :; do
+	"$B" --send "$T/ctl" "frame; pad 1 down start" >"$T/send.log" 2>&1; r=$?
+	{ [ $r = 0 ] || [ $i -ge 50 ]; } && break; sleep 0.1; i=$((i + 1))
+done
+check send "exit 0" "exit $r"
+wait $pid; check send-run "exit 7" "exit $?"
+# stale ROM: a Makefile newer than the ROM
+mkdir -p "$T/proj/out"; cp pass.bin "$T/proj/out/rom.bin"; touch -t 202001010000 "$T/proj/out/rom.bin"; touch "$T/proj/Makefile"
+"$B" --headless "$T/proj/out/rom.bin" >"$T/stale.log" 2>&1
+grep -q "is older than Makefile" "$T/stale.log"; check stale-warning 0 $?
+run 125 usage --bogus pass.bin
+run 125 no-rom --headless
+run 125 missing-rom --headless missing.bin
+"$B" --help | grep -q -- "--headless"; check help 0 $?
+[ $fails = 0 ] && echo "all passed" || echo "$fails failed"
+[ $fails = 0 ]
