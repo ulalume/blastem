@@ -195,6 +195,10 @@ LIBOBJDIR:=$(OBJDIR)/lib
 
 CFLAGS:=$(OPT) $(CFLAGS)
 LDFLAGS:=$(OPT) $(LDFLAGS)
+ifeq ($(OS),Windows)
+# LTO m68k.o needs bigobj (>32k sections), which gcc 13's LTO plugin cannot read
+$(OBJDIR)/m68k.o : CFLAGS+= -fno-lto
+endif
 
 ifdef Z80_LOG_ADDRESS
 CFLAGS+= -DZ80_LOG_ADDRESS

@@ -252,8 +252,7 @@ jobs:
           path: blastem-linux-*.tar.gz
 
   # Windows x86_64 (interpreter core), cross-compiled with mingw-w64 (as upstream).
-  # Self-contained bundle with SDL2.dll alongside. -mbig-obj on every object: m68k.o
-  # needs it (>32k sections) and LTO refuses to mix bigobj with plain COFF.
+  # Self-contained bundle with SDL2.dll alongside.
   windows:
     needs: release
     runs-on: ubuntu-latest
@@ -276,7 +275,7 @@ jobs:
       - name: Build (x86_64)
         run: |
           set -euo pipefail
-          make PORTABLE=1 OS=Windows CPU=x86_64 SDL=sdl2 NEW_CORE=1 CC="x86_64-w64-mingw32-gcc-win32 -Wa,-mbig-obj" blastem.exe
+          make PORTABLE=1 OS=Windows CPU=x86_64 SDL=sdl2 NEW_CORE=1 blastem.exe
           file blastem.exe
       - name: Package
         run: |
