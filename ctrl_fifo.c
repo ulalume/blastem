@@ -480,7 +480,7 @@ void ctrl_fifo_command(const char *line)
 void ctrl_fifo_poll(void)
 {
 	static uint8_t initialized;
-	// long enough for "script <absolute path>" lines (the old 256 silently dropped long ones)
+	// long enough for "script <absolute path>" lines
 	static char buf[4096];
 	static size_t buffered;
 	if (!initialized) {
@@ -490,7 +490,7 @@ void ctrl_fifo_poll(void)
 	if (listen_fd < 0) {
 		return;
 	}
-	// Serve one client at a time (the harness connects, sends a few lines, disconnects).
+	// Serve one client at a time (it connects, sends a few lines, disconnects).
 	if (client_fd < 0) {
 		int c = accept(listen_fd, NULL, NULL);
 		if (c < 0) {

@@ -1,9 +1,8 @@
 #ifndef KIT_PROF_H_
 #define KIT_PROF_H_
 
-// host-side observation helpers. These move two kinds of measurement that
-// used to cost ROM cycles (getSubTick brackets, per-frame VRAM/CRAM hashing) into the
-// emulator, where they cannot perturb the deterministic emulated timing:
+// Host-side observation helpers: cycle profiling and VRAM/CRAM hashing done in the emulator,
+// so they cost the ROM no cycles and cannot perturb the emulated timing:
 //
 //   * PC-bracket cycle profiler: named [start,end) PC brackets registered as breakpoints;
 //     per frame we emit the accumulated 68K cycles and hit count for each bracket.

@@ -1,7 +1,7 @@
 #ifndef KIT_SCRIPT_H_
 #define KIT_SCRIPT_H_
 
-// Frame-scripted input for a host-side test harness. Pad changes and screenshots are keyed to
+// Frame-scripted input. Pad changes and screenshots are keyed to
 // the emulated video-frame counter instead of host wall-clock, so the same script replayed on
 // the same ROM produces byte-identical PNGs. Driven over the control socket (ctrl_fifo.c:
 // "script <path>", "frame", "logframes on|off").

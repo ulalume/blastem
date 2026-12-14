@@ -1,4 +1,4 @@
-// See kit_script.h. Frame-scripted input + screenshots for a host-side test harness.
+// See kit_script.h. Frame-scripted input and screenshots.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +11,7 @@
 #include "io.h"
 #include "paths.h"
 
-// paths are absolute (run_scenario.sh resolves them), so leave room for deep directories
+// script paths may be absolute: leave room for deep directories
 #define KIT_SCRIPT_TEXT_LEN 1024
 #define KIT_SCRIPT_LINE_LEN (KIT_SCRIPT_TEXT_LEN + 256)
 

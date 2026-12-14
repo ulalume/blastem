@@ -1375,10 +1375,8 @@ static void window_setup(void)
 	if (is_fullscreen) {
 		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
 	}
-	// BLASTEM_HIDDEN_WINDOW=1 creates the window hidden. Automated runs (genesis-kit)
-	// drive the emulator through the control socket and save screenshots from the
-	// frame buffer, so they never need to see it. SDL_MAC_BACKGROUND_APP alone only
-	// keeps the focus: the window still opens above the other apps' windows.
+	// BLASTEM_HIDDEN_WINDOW=1 creates the window hidden (input and screenshots go through the socket).
+	// SDL_MAC_BACKGROUND_APP alone only keeps the focus: the window still opens above other windows.
 	const char *hidden = getenv("BLASTEM_HIDDEN_WINDOW");
 	if (hidden && *hidden && strcmp(hidden, "0")) {
 		flags |= SDL_WINDOW_HIDDEN;
@@ -1511,8 +1509,7 @@ void render_init(int width, int height, char * title, uint8_t fullscreen)
 	SDL_SetHint(SDL_HINT_WINDOWS_DPI_SCALING, "1");
 #endif
 	if (headless_video) {
-		// no video subsystem (works without a display); audio through SDL's dummy driver, like the
-		// harness's SDL_AUDIODRIVER=dummy, so emulation takes the same audio-sync path
+		// no video subsystem (works without a display); SDL's dummy audio driver keeps the audio-sync path
 		SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
 		if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS) < 0) {
 			fatal_error("Unable to init SDL: %s\n", SDL_GetError());

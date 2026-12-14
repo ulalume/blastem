@@ -322,7 +322,7 @@ uint8_t kit_run_sram(const char **dir)
 }
 
 // ---------------------------------------------------------------------------
-// bench: today's genesis-kit bench_gate.sh format and aggregation
+// bench: baseline compare (format: README.fork.md)
 
 typedef struct {
 	char    *key;
@@ -366,8 +366,7 @@ static void bench_add(const char *key, int64_t v)
 static int is_ident_start(char c) { return isalpha((unsigned char)c) || c == '_'; }
 static int is_ident(char c) { return isalnum((unsigned char)c) || c == '_'; }
 
-// every key=value (value: optionally negative integer) on a BENCH line, as the awk regex
-// [A-Za-z_][A-Za-z0-9_]*=-?[0-9]+ finds them left to right
+// every key=value on a BENCH line: [A-Za-z_][A-Za-z0-9_]*=-?[0-9]+, left to right
 static void bench_scan(const char *s)
 {
 	char key[256];
@@ -930,7 +929,7 @@ static void cmd_hook(const char *line)
 
 void kit_run_setup(const char *rom, uint8_t b_mode)
 {
-	// new script verbs work in any run (they did not exist before)
+	// script verbs (expect, exit, anchor) work in any run
 	kit_script_cmd_hook = cmd_hook;
 	kit_script_exit_hook = request_exit;
 	kit_frame_hook = frame_hook;

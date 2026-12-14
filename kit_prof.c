@@ -79,8 +79,7 @@ static uint32_t heuristic_frame_count; // spin-frames this window (no-marker FPS
                                        // a frame counts once if the idle loop actually SPUN
                                        // (>=1 small-gap iteration) during it. A 60fps game spins
                                        // every vblank period -> 60; a 3-vblank game spins in 1 of
-                                       // 3 -> 20. Threshold-free (replaced the old fpsgap rule,
-                                       // which misread light games and interrupt-handler gaps).
+                                       // 3 -> 20. Threshold-free.
 static uint8_t  idle_spun_this_frame;
 static uint32_t marker_hits;         // marker breakpoint hits this window
 
@@ -88,10 +87,9 @@ static uint32_t idle_gap_max_mclk;   // HUD_IDLE_GAP_68K * divider (MCLK, precom
 
 // Tier-3 Game-FPS fallback: VRAM-change rate. Used ONLY when there is neither a marker nor an
 // armed idle loop (i.e. a game that never waits, like a heavy renderer at CPU 100%) — for such a
-// game "the screen changed" ≈ "a frame was rendered". Games that DO wait are handled by the more
-// accurate spin-frame tier first, which is what makes the old "pause screen reads 0fps" flaw of
-// pure VRAM-counting structurally impossible here (a paused game waits -> spin tier answers).
-// Remaining honest limit: CPU-100% + genuinely static output reads low (hence the ~ prefix).
+// game "the screen changed" ≈ "a frame was rendered". Games that DO wait are handled by the
+// spin-frame tier first (a paused game waits, so that tier answers).
+// Limit: CPU-100% + genuinely static output reads low (hence the ~ prefix).
 static uint32_t vchange_prev_hash;
 static uint8_t  have_vchange_prev;
 static uint32_t vchange_count; // VRAM/CRAM/VSRAM changes seen this window
@@ -658,8 +656,8 @@ static void kit_hud_rollup(uint32_t frame)
 static void kit_hud_frame(struct vdp_context *vdp)
 {
 	uint32_t frame = vdp->frame;
-	// PC sampling moved to kit_prof_scanline() (rotating target line) — sampling here, at the
-	// frame-push moment, was systematically biased into the vint handler.
+	// PC sampling is in kit_prof_scanline() (rotating target line): sampling at the frame-push
+	// moment would be biased into the vint handler.
 	if (idle_spun_this_frame) {
 		heuristic_frame_count++; // spin-frame FPS fallback: this vblank period saw real waiting
 		idle_spun_this_frame = 0;
@@ -754,8 +752,7 @@ void kit_hud_set_idle_auto(void)
 
 void kit_hud_set_fpsgap(uint32_t cycles68k)
 {
-	// Obsolete: the spin-frame heuristic replaced the gap threshold (which misread light games
-	// and interrupt-handler gaps). Kept so older kit tools sending `hud fpsgap N` stay harmless.
+	// Obsolete, kept so `hud fpsgap N` stays harmless.
 	(void)cycles68k;
 	warning("hud fpsgap is obsolete (spin-frame heuristic needs no threshold); ignored\n");
 }
