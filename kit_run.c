@@ -185,6 +185,7 @@ void kit_run_prescan(int argc, char **argv)
 	for (int i = 1; i < argc; i++)
 	{
 		if (!strcmp(argv[i], "--help")) {
+			stdout_available();
 			fputs(help_text, stdout);
 			exit(0);
 		} else if (!strcmp(argv[i], "--send")) {

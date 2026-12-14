@@ -88,6 +88,9 @@ char * readlink_alloc(char * path);
 extern int fatal_exit_code, freeze_exit_code;
 //Prints an error message to stderr and to a message box if not in headless mode and then exits
 void fatal_error(char *format, ...);
+//Returns 1 if stdout is usable (console, pipe or file). On Windows, attaches to the parent console when there is no
+//stdout yet; returns 0 if there is none (e.g. a double-click launch). Always 1 elsewhere
+uint8_t stdout_available(void);
 //Prints an information message to stdout and to a message box if not in headless mode and not attached to a console
 void info_message(char *format, ...);
 //Prints an information message to stderr and to a message box if not in headless mode and not attached to a console

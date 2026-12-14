@@ -1112,3 +1112,18 @@ FILE* fopen_wrapper(const char *path, const char *mode)
 
 #endif //defined(__ANDROID__) && !defined(IS_LIB)
 
+uint8_t stdout_available(void)
+{
+#ifdef _WIN32
+	HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (out && out != INVALID_HANDLE_VALUE && GetFileType(out) != FILE_TYPE_UNKNOWN) {
+		return 1;
+	}
+	if (!AttachConsole(ATTACH_PARENT_PROCESS)) {
+		return 0;
+	}
+	return freopen("CONOUT$", "w", stdout) != NULL;
+#else
+	return 1;
+#endif
+}
