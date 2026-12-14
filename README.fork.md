@@ -43,15 +43,16 @@ as before (env vars, socket commands, `KIT` lines, `-b`). Code: `kit_run.c`; smo
 ## Notes
 
 - `prof count <start> <end> [<path>]` counts every execution of each instruction address in a range in one run
-  (`prof countdump <path>`, or at exit with `<path>`: `<addr>\t<count>` lines). Interpreter builds only (the arm64
-  releases); the x86_64 JIT builds refuse it. It hooks the breakpoint loop that `cpu_dsl.py` generates
-  (`M68K_PC_HOOK`, defined in `m68k_util.c`), so an upstream change to that loop needs the hook kept.
+  (`prof countdump <path>`, or at exit with `<path>`: `<addr>\t<count>` lines). Interpreter core only: every release is
+  built with it (`NEW_CORE=1`, x86_64 too); an x86 build without `NEW_CORE=1` gets the JIT, which refuses it. It
+  hooks the breakpoint loop that `cpu_dsl.py` generates (`M68K_PC_HOOK`, defined in `m68k_util.c`), so an upstream
+  change to that loop needs the hook kept.
 
 - `scriptend hold` (and `pause`, any `system_request_exit`) stops the 68000 at once: the loops `cpu_dsl.py`
   generates return when `M68K_SHOULD_RETURN(context)` (`m68k_util.c`: `should_return`) is set. Before, the
   interpreter ran on to the target cycle `m68k_execute` was entered with, which goes stale and large in long runs
   (Jazz lockstep: a hold at frame 8000 stopped at 8108-8133, at 12494 at 12621); the hold line was printed but the
-  run went on. Interpreter builds only, as the PC hook.
+  run went on. Interpreter core only, as the PC hook (also `watchlog`).
 
 - gdb single step keeps the fork's `gdb_m68k_read_long` (`gdb_remote.c`): upstream's `m68k_read_long`
   (8f6ab0bbeae1) also shifts the low word, which puts the breakpoint after `rts`/`rte` at a wrong address.

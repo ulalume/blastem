@@ -95,6 +95,8 @@ jobs:
 
   # macOS: two .app bundles (arm64 + x86_64), both built on an Apple Silicon
   # runner against universal SDL2 + GLEW compiled once from source.
+  # Every platform builds the interpreter core (NEW_CORE=1; x86 would default to
+  # the JIT), so fork features and cycle counts are the same everywhere.
   macos:
     needs: release
     runs-on: macos-15
@@ -177,7 +179,7 @@ jobs:
             ls -la "BlastEm-macOS-$arch-${ver}.zip"
           }
           build_app arm64 ""
-          build_app x86_64 "CPU=x86_64"
+          build_app x86_64 "CPU=x86_64 NEW_CORE=1"
       - name: Upload to release
         if: needs.release.outputs.tag != ''
         env:
@@ -190,7 +192,7 @@ jobs:
           name: macos
           path: BlastEm-macOS-*.zip
 
-  # Linux x86_64 (JIT) and arm64 (interpreter), native runners. Portable: bundle
+  # Linux x86_64 and arm64 (interpreter core), native runners. Portable: bundle
   # libSDL2/libGLEW next to the binary with an $ORIGIN/lib rpath.
   linux:
     needs: release
@@ -210,7 +212,7 @@ jobs:
       - name: Build (${{ matrix.arch }})
         run: |
           set -euo pipefail
-          make CC="gcc $CWARN_GCC" blastem
+          make NEW_CORE=1 CC="gcc $CWARN_GCC" blastem
           file blastem
       - name: Package (portable)
         run: |
@@ -238,8 +240,9 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: blastem-linux-*.tar.gz
 
-  # Windows x86_64, cross-compiled with mingw-w64 (as upstream). Self-contained
-  # bundle with SDL2.dll alongside.
+  # Windows x86_64 (interpreter core), cross-compiled with mingw-w64 (as upstream).
+  # Self-contained bundle with SDL2.dll alongside. -mbig-obj on every object: m68k.o
+  # needs it (>32k sections) and LTO refuses to mix bigobj with plain COFF.
   windows:
     needs: release
     runs-on: ubuntu-latest
@@ -262,7 +265,7 @@ jobs:
       - name: Build (x86_64)
         run: |
           set -euo pipefail
-          make PORTABLE=1 OS=Windows CPU=x86_64 SDL=sdl2 blastem.exe
+          make PORTABLE=1 OS=Windows CPU=x86_64 SDL=sdl2 NEW_CORE=1 CC="x86_64-w64-mingw32-gcc-win32 -Wa,-mbig-obj" blastem.exe
           file blastem.exe
       - name: Package
         run: |
