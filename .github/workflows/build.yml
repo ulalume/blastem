@@ -42,7 +42,8 @@ env:
   # 12/13 and macOS 15 does not run on them at all. 11.0 is arm64's floor, so it
   # is the lowest a universal SDL2/GLEW can use. LSMinimumSystemVersion matches.
   MACOS_MIN: '11.0'
-  SDL_WIN_VER: '2.30.9'
+  # SDL2 version, the same on every platform.
+  SDL_VER: '2.30.9'
   GLEW_WIN_VER: '2.2.0'
 
 jobs:
@@ -115,7 +116,7 @@ jobs:
           set -euo pipefail
           UNIV="$PWD/univ"; mkdir -p "$UNIV/lib/pkgconfig"
           ARCHS="arm64;x86_64"
-          curl -fSL -o sdl.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_WIN_VER}/SDL2-${SDL_WIN_VER}.tar.gz"
+          curl -fSL -o sdl.tar.gz "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VER}/SDL2-${SDL_VER}.tar.gz"
           mkdir sdlsrc && tar xzf sdl.tar.gz -C sdlsrc --strip-components=1
           cmake -S sdlsrc -B sdlbuild -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="$ARCHS" -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_MIN" \
@@ -202,10 +203,13 @@ jobs:
           path: BlastEm-macOS-*.zip
 
   # Linux x86_64 and arm64 (interpreter core), native runners. Portable: bundle
-  # libSDL2/libGLEW next to the binary with an $ORIGIN/lib rpath.
+  # libSDL2/libGLEW next to the binary with an $ORIGIN/lib rpath. SDL2 is built from
+  # source with its defaults (as on Windows), so PulseAudio, libsamplerate, libdecor,
+  # X11 and Wayland are loaded only when present, not required to start.
   linux:
     needs: release
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    # Pinned (not -latest): the binary needs the build host's glibc or newer.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -215,7 +219,15 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential python3 libsdl2-dev libglew-dev zlib1g-dev patchelf zip file
+          # SDL2's build dependencies are optional at run time (see build-sdl-linux.sh)
+          sudo apt-get install -y build-essential python3 cmake curl libglew-dev zlib1g-dev patchelf zip file \
+            libasound2-dev libpulse-dev libsamplerate0-dev libdecor-0-dev libx11-dev libxext-dev libxrandr-dev \
+            libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libdrm-dev libgbm-dev libgl1-mesa-dev libegl1-mesa-dev libudev-dev libdbus-1-dev
+      - name: Build SDL2 ${{ env.SDL_VER }}
+        run: |
+          .github/build-sdl-linux.sh "$SDL_VER" "$HOME/sdl"
+          echo "PKG_CONFIG_PATH=$HOME/sdl/lib/pkgconfig" >> "$GITHUB_ENV"
       - name: Stamp version
         run: sed -i -E 's/BLASTEM_VERSION "[^"]*"/BLASTEM_VERSION "${{ needs.release.outputs.ver }}"/' version.inc
       - name: Build (${{ matrix.arch }})
@@ -231,7 +243,8 @@ jobs:
           mkdir -p "$dir/lib"
           cp blastem "$dir/"
           cp -r shaders images default.cfg rom.db gamecontrollerdb.txt systems.cfg COPYING COPYING.fork "$dir/"
-          ldd blastem | awk '/libSDL2|libGLEW/ {print $3}' | while read -r p; do
+          cp -Lv "$HOME/sdl/lib/libSDL2-2.0.so.0" "$dir/lib/"
+          ldd blastem | awk '/libGLEW/ {print $3}' | while read -r p; do
             [ -n "$p" ] && cp -Lv "$p" "$dir/lib/"
           done
           patchelf --set-rpath '$ORIGIN/lib' "$dir/blastem"
@@ -239,6 +252,21 @@ jobs:
           ls -la "${dir}.tar.gz"
       - name: Smoke tests
         run: test/kit/run.sh "$PWD"/blastem-linux-${{ matrix.arch }}-*/blastem
+      # A bare system: no PulseAudio, libsamplerate or libdecor (and no SDL2) installed.
+      - name: Start without optional libraries
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/w:ro" -w /w debian:stable-slim sh -euc '
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends libgl1 >/dev/null
+            for p in libpulse0 libsamplerate0 libdecor-0-0; do
+              ! dpkg -s $p 2>/dev/null | grep -q "^Status: install ok"
+            done
+            b=$(echo blastem-linux-${{ matrix.arch }}-*/blastem)
+            ! ldd "$b" | grep "not found"
+            "$b" -v
+            "$b" --headless --no-stale-check test/kit/pass.bin
+          '
       - name: Upload to release
         if: needs.release.outputs.tag != ''
         env:
@@ -267,8 +295,8 @@ jobs:
       - name: Fetch Windows SDL2 + GLEW dev libraries
         run: |
           set -euo pipefail
-          wget -q "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_WIN_VER}/SDL2-devel-${SDL_WIN_VER}-mingw.tar.gz"
-          mkdir sdl && tar xzf "SDL2-devel-${SDL_WIN_VER}-mingw.tar.gz" -C sdl --strip-components=1
+          wget -q "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_VER}/SDL2-devel-${SDL_VER}-mingw.tar.gz"
+          mkdir sdl && tar xzf "SDL2-devel-${SDL_VER}-mingw.tar.gz" -C sdl --strip-components=1
           wget -q "https://github.com/nigels-com/glew/releases/download/glew-${GLEW_WIN_VER}/glew-${GLEW_WIN_VER}-win32.zip"
           unzip -q "glew-${GLEW_WIN_VER}-win32.zip"
           mv "glew-${GLEW_WIN_VER}" glew
@@ -323,6 +351,14 @@ jobs:
       - name: Smoke tests
         shell: bash
         run: test/kit/run.sh "$PWD"/pkg/blastem-win64-*/blastem.exe
+      # Without --headless, -v must print to stdout (no message box: nobody could close it here).
+      - name: Version without --headless
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(timeout 30 "$PWD"/pkg/blastem-win64-*/blastem.exe -v)
+          echo "$out"
+          case "$out" in "blastem "*) ;; *) echo "unexpected -v output" >&2; exit 1;; esac
 
   # Publish the release and mark it Latest only after every platform succeeded.
   publish:

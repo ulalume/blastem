@@ -517,7 +517,12 @@ int main(int argc, char ** argv)
 				opts |= OPT_ADDRESS_LOG;
 				break;
 			case 'v':
-				info_message("blastem %s\n", BLASTEM_VERSION);
+				if (stdout_available()) {
+					printf("blastem %s\n", BLASTEM_VERSION);
+					fflush(stdout);
+				} else {
+					info_message("blastem %s\n", BLASTEM_VERSION);
+				}
 				return 0;
 				break;
 			case 'n':
@@ -591,6 +596,7 @@ int main(int argc, char ** argv)
 				break;
 			}
 			case 'h':
+				stdout_available();
 				kit_run_print_help();
 				return 0;
 			default:
