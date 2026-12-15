@@ -5,9 +5,11 @@
 #
 #   .github/release-notes.sh <owner/repo> [<rev>]      (rev defaults to HEAD)
 #
-# Fork commits: first-parent, non-merge commits after the fork point. Upstream
-# commits: the second-parent side of each sync merge, linked to retrodev by
-# their Upstream-Rev trailer (sync-upstream.sh) or, for earlier replays, by
+# Fork commits: every non-merge commit after the fork point, whether it was
+# pushed to main directly or came in on the second parent of a PR merge, minus
+# the upstream commits that sync merges brought in. Upstream commits: the
+# second-parent side of each sync merge, linked to retrodev by their
+# Upstream-Rev trailer (sync-upstream.sh) or, for earlier replays, by
 # .github/upstream-revs.txt.
 #
 # The previous release is the newest published (non-draft) release whose tag
@@ -52,15 +54,20 @@ hg_of() {   # <git commit> -> hg node, or nothing
   echo "$n"
 }
 
-fork_list=$(git log --first-parent --no-merges --format='%H %h %s' "${range[@]}" | esc |
+# Sync merges in the range (a sync merged through a PR counts too), and their
+# upstream side, which is not fork work.
+syncs=$(git log --merges --format=%H --grep='^sync: upstream blastem @' "${range[@]}")
+not_upstream=()
+for m in $syncs; do not_upstream+=("^$m^2"); done
+
+fork_list=$(git log --reverse --no-merges --format='%H %h %s' "${range[@]}" ${not_upstream[@]+"${not_upstream[@]}"} | esc |
   while read -r full abbrev subject; do
     echo "- ${subject} ([\`${abbrev}\`](https://github.com/${repo}/commit/${full}))"
   done)
 
 upstream_list=
 n_up=0
-for m in $(git log --first-parent --merges --format=%H \
-             --grep='^sync: upstream blastem @' "${range[@]}"); do
+for m in $syncs; do
   node=$(git log -1 --format=%s "$m"); node=${node##*@}; node=${node:0:12}
   items=$(git log --format='%H %s' "$m^1..$m^2" | esc |
     while read -r full subject; do
@@ -79,7 +86,7 @@ ${items}
 "
 done
 
-n_fork=$(git rev-list --first-parent --no-merges --count "${range[@]}")
+n_fork=$(git rev-list --no-merges --count "${range[@]}" ${not_upstream[@]+"${not_upstream[@]}"})
 plural() { [ "$1" = 1 ] && echo "1 $2" || echo "$1 $2s"; }
 if [ "$n_up" -gt 0 ]; then
   counts="$(plural "$n_fork" "fork commit"), $(plural "$n_up" "upstream commit")"
