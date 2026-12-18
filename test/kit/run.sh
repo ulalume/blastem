@@ -40,6 +40,13 @@ run 124 snap-one-colour $H --timeout 60 --snap-stable "$T/none.png" screen.bin
 [ ! -f "$T/none.png" ]; check snap-none 0 $?
 run 0 prof-out $H --script shot.script --prof-out kit.txt --out "$T" screen.bin
 grep -q "^KIT SCRIPT" "$T/shot.log" && ! grep -q "^KIT" "$T/prof-out.log" && grep -q "^KIT SCRIPT" "$T/kit.txt"; check prof-out-file 0 $?
+# --sym (nm text; wait_line in blank.bin) and prof hits: the KIT HIT lines add up to the KIT PROF rows
+printf '000002f6 t wait_line\n' > "$T/blank.nm"
+printf 'prof func w wait_line+0\nprof log on\nprof hits on\nprof func x nope\n' > "$T/hits.init"
+run 124 hits $H --timeout 80 --sym "$T/blank.nm" --init "$T/hits.init" blank.bin
+check hits-sum "60 ok" "$(awk '$2=="HIT"&&$4=="w"{split($6,c,"=");h++;s+=c[2]} $2=="PROF"{for(i=4;i<=NF;i++){split($i,a,/[=:]/);if(a[1]=="w"){ph+=a[3];ps+=a[2]}}} END{print h, (h==ph&&s==ps?"ok":"differ")}' "$T/hits.log")"
+grep -q "unknown symbol or bad address 'nope'" "$T/hits.log"; check sym-unknown 0 $?
+run 125 sym-missing $H --sym "$T/none.nm" pass.bin
 printf 'total 1000 1%%\nn 7 exact last\n' > "$T/base-ok.txt"
 printf 'total 900 1%%\n' > "$T/base-bad.txt"
 printf 'total 1000 1%%\nnope 1 exact\n' > "$T/base-key.txt"

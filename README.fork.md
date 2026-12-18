@@ -6,7 +6,7 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
 ## Test runs (command-line options)
 
 `blastem --help` lists them: `--headless`, `--timeout`, `--script`, `--out`, `--tail`, `--snap-stable`, `--prof-out`,
-`--init`, `--ctrl`, `--send`, `--sram`, `--bench`/`--bench-write`, `--no-stale-check`. Code: `kit_run.c`. Smoke tests:
+`--init`, `--sym`, `--ctrl`, `--send`, `--sram`, `--bench`/`--bench-write`, `--no-stale-check`. Code: `kit_run.c`. Smoke tests:
 `test/kit/run.sh BLASTEM`.
 
 - `--headless`: no window, no GL, SDL's dummy audio driver; the VDP and emulation are as with a hidden window.
@@ -39,11 +39,16 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
 ## Control socket commands (summary)
 
 `pad`, `screenshot`, `burst`, `script` (frame-keyed input and captures), `scriptend hold|run`, `frame`,
-`logframes`, `vramhash`, `vramdump`, `prof bracket|func|lap|count|countdump|clear|log`, `hud`, `watchlog`,
+`logframes`, `vramhash`, `vramdump`, `prof bracket|func|lap|count|countdump|clear|log|hits`, `sym`, `hud`, `watchlog`,
 `speed max|<percent>`, `pause`, `resume`. Output lines start with `KIT `. Full syntax: the header comments of `ctrl_fifo.c`,
 `kit_prof.h` and `kit_script.h`.
 
 ## Notes
+
+- `KIT PROF` row N is printed when video frame N ends, after the last bottom-border line shown (NTSC with the
+  default overscan: line 231, ~3,500 68K cycles after V-Int); it sums the hits that closed since row N-1, so one row
+  can hold two game frames' hits. `prof hits on` prints each hit (`KIT HIT`, format in `kit_prof.h`). `--sym FILE`
+  (or `sym FILE`) loads an ELF's `.symtab` or `nm` output so prof addresses can be names or `name+hex`.
 
 - `prof count <start> <end> [<path>]` counts every execution of each instruction address in a range in one run
   (`prof countdump <path>`, or at exit with `<path>`: `<addr>\t<count>` lines). Interpreter core only: releases are
