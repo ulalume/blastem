@@ -30,6 +30,7 @@ typedef struct {
 	uint32_t ret_addr;      // func: return address of the open call (breakpoint armed while active)
 	uint32_t hit_frame;     // prof hits: row the open hit started in
 	int32_t  hit_at;        // prof hits: 68K cycles from that row's start to the hit's start (-1: unknown)
+	uint8_t  hit_sel;       // prof hits <names>: this bracket is one of them
 	uint8_t  num_ends;
 	uint8_t  in_use;
 	uint8_t  active;        // bracket: currently inside [start,end). lap: a previous pass is held
@@ -41,6 +42,7 @@ static kit_bracket brackets[KIT_PROF_MAX_BRACKETS];
 static uint8_t     num_brackets;
 static uint8_t     prof_log_enabled;
 static uint8_t     prof_hits_enabled;
+static uint8_t     prof_hits_filter;   // prof hits on <names>: only brackets with hit_sel
 static uint8_t     vramhash_enabled;
 
 static struct m68k_context *prof_m68k;
@@ -49,6 +51,8 @@ static struct vdp_context  *prof_vdp;
 // prof hits: absolute MCLK cycle where the current KIT PROF row began (rebased like the others)
 static uint32_t row_start_cycle;
 static uint8_t  have_row_start;
+// MCLK cycles taken off the shared counter by every rebase so far: rebase_total + cycles is monotonic
+static uint64_t rebase_total;
 
 // Per-frame total anchor: absolute MCLK cycle at the previous frame emission.
 static uint32_t last_frame_cycle;
@@ -155,25 +159,36 @@ static uint32_t kit_ctx_pc(struct m68k_context *c)
 
 static void kit_prof_handler(void *vcontext, uint32_t pc);
 
+uint64_t kit_abs_cycle68k(uint32_t mclk)
+{
+	return (rebase_total + mclk) / clock_divider();
+}
+
+static uint8_t hit_logged(const kit_bracket *b)
+{
+	return prof_hits_enabled && (!prof_hits_filter || b->hit_sel);
+}
+
 // prof hits: a bracket opened at cycle `now`
 static void hit_open(kit_bracket *b, uint32_t now)
 {
-	if (!prof_hits_enabled) {
+	if (!hit_logged(b)) {
 		return;
 	}
 	b->hit_frame = prof_vdp ? prof_vdp->frame : 0;
 	b->hit_at = have_row_start ? (int32_t)((now - row_start_cycle) / clock_divider()) : -1;
 }
 
-// prof hits: a bracket closed, `len` MCLK after it opened
-static void hit_close(kit_bracket *b, uint32_t len)
+// prof hits: a bracket closed at cycle `now`, `len` MCLK after it opened
+static void hit_close(kit_bracket *b, uint32_t now, uint32_t len)
 {
-	if (!prof_hits_enabled) {
+	if (!hit_logged(b)) {
 		return;
 	}
-	char line[128];
-	snprintf(line, sizeof(line), "KIT HIT frame=%u %s at=%d cycles=%u row=%u", b->hit_frame, b->name,
-		b->hit_at, len / clock_divider(), prof_vdp ? prof_vdp->frame : 0);
+	char line[160];
+	snprintf(line, sizeof(line), "KIT HIT frame=%u %s at=%d cycles=%u row=%u end=%llu", b->hit_frame, b->name,
+		b->hit_at, len / clock_divider(), prof_vdp ? prof_vdp->frame : 0,
+		(unsigned long long)kit_abs_cycle68k(now));
 	kit_emit_line(line);
 }
 
@@ -232,7 +247,7 @@ static void func_pass(kit_bracket *b, struct m68k_context *context, uint32_t pc)
 	} else if (b->active && pc == b->ret_addr && sp == b->entry_sp + 4) {
 		b->accum_mclk += context->cycles - b->start_cycle;
 		b->hits++;
-		hit_close(b, context->cycles - b->start_cycle);
+		hit_close(b, context->cycles, context->cycles - b->start_cycle);
 		func_disarm(b);
 	}
 }
@@ -262,7 +277,7 @@ static void kit_prof_handler(void *vcontext, uint32_t pc)
 				if (b->active) {
 					b->accum_mclk += context->cycles - b->start_cycle;
 					b->hits++;
-					hit_close(b, context->cycles - b->start_cycle);
+					hit_close(b, context->cycles, context->cycles - b->start_cycle);
 				}
 				b->start_cycle = context->cycles;
 				b->active = 1;
@@ -281,7 +296,7 @@ static void kit_prof_handler(void *vcontext, uint32_t pc)
 				if (b->active) {
 					b->accum_mclk += context->cycles - b->start_cycle;
 					b->hits++;
-					hit_close(b, context->cycles - b->start_cycle);
+					hit_close(b, context->cycles, context->cycles - b->start_cycle);
 					b->active = 0;
 				}
 				break;
@@ -395,6 +410,7 @@ void kit_prof_clear(void)
 	// stops KIT PROF emission (VHASH is controlled separately by `vramhash off`).
 	prof_log_enabled = 0;
 	prof_hits_enabled = 0;
+	prof_hits_filter = 0;
 	have_row_start = 0;
 	kit_count_off();
 }
@@ -410,6 +426,23 @@ void kit_prof_set_hits(uint8_t on)
 		have_row_start = 0; // known from the next frame boundary on
 	}
 	prof_hits_enabled = on ? 1 : 0;
+	prof_hits_filter = 0;
+	for (uint8_t i = 0; i < num_brackets; i++) {
+		brackets[i].hit_sel = 0;
+	}
+}
+
+uint8_t kit_prof_hits_only(const char *name)
+{
+	for (uint8_t i = 0; i < num_brackets; i++) {
+		if (brackets[i].in_use && !strcmp(brackets[i].name, name)) {
+			brackets[i].hit_sel = 1;
+			prof_hits_filter = 1;
+			return 0;
+		}
+	}
+	warning("kit_prof: prof hits: no bracket named '%s'\n", name);
+	return 1;
 }
 
 void kit_prof_set_vramhash(uint8_t on)
@@ -1072,6 +1105,7 @@ void kit_prof_frame(struct vdp_context *vdp)
 
 void kit_prof_rebase(uint32_t deduction)
 {
+	rebase_total += deduction;
 	// The shared MCLK counter just had "deduction" subtracted. Re-base our saved absolute
 	// snapshots by the same amount so per-frame totals and in-flight brackets stay correct.
 	if (have_last_frame_cycle) {

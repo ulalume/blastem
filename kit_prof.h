@@ -46,12 +46,19 @@ uint8_t kit_prof_add_lap(const char *name, uint32_t addr);
 void kit_prof_set_vdp(struct vdp_context *vdp);
 
 // prof hits on|off: one line per closed bracket, func or lap hit, printed when it closes:
-//   KIT HIT frame=<F> <name> at=<A> cycles=<C> row=<R>
+//   KIT HIT frame=<F> <name> at=<A> cycles=<C> row=<R> end=<E>
 // F: the KIT PROF row (frame number) the hit started in; A: 68K cycles from the start of row F to
 // the hit's start (-1 in the first row after `prof hits on`, whose start is unknown); C: its length
 // in 68K cycles (what the KIT PROF row adds); R: the row that counts it (F, or later when it spans a
-// frame boundary). Off by default; KIT PROF rows are the same with it on or off.
+// frame boundary); E: the 68K cycle it closed at, counted from power-on (kit_abs_cycle68k, the same
+// clock as `logframes cycles`). Off by default; KIT PROF rows are the same with it on or off.
+// `prof hits on` turns it on for every bracket (also later ones); kit_prof_hits_only(name) after it
+// limits the lines to the named brackets (`prof hits on work vint`).
 void kit_prof_set_hits(uint8_t on);
+uint8_t kit_prof_hits_only(const char *name);
+
+// 68K cycles since power-on at shared MCLK counter value `mclk` (survives the counter's rebases).
+uint64_t kit_abs_cycle68k(uint32_t mclk);
 
 // Load symbols for prof addresses: a 32-bit ELF (.symtab) or `nm` output ("<hex> <type> <name>"
 // lines). Prints "KIT SYM file=<path> symbols=<n>". Returns 0 on success.

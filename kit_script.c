@@ -108,7 +108,7 @@ void kit_script_set_capture(void (*shot)(char *path), void (*burst)(char *prefix
 
 void kit_script_set_logframes(uint8_t on)
 {
-	kit_logframes = on ? 1 : 0;
+	kit_logframes = on;
 }
 
 void kit_script_report_frame(void)

@@ -5992,7 +5992,7 @@ void vdp_reg_write(vdp_context *context, uint16_t reg, uint16_t value)
 			} else if (context->kmod_buffer_length) {
 				context->kmod_msg_buffer[context->kmod_buffer_length] = 0;
 				kit_script_kdebug(context->kmod_msg_buffer, context->frame);
-				char frame_suffix[24];
+				char frame_suffix[48];
 				frame_suffix[0] = 0;
 				if (kit_logframes) {
 					// The ROM's message carries its own trailing newline; the tag goes before it.
@@ -6000,7 +6000,12 @@ void vdp_reg_write(vdp_context *context, uint16_t reg, uint16_t value)
 					while (len && (context->kmod_msg_buffer[len - 1] == '\n' || context->kmod_msg_buffer[len - 1] == '\r')) {
 						context->kmod_msg_buffer[--len] = 0;
 					}
-					snprintf(frame_suffix, sizeof(frame_suffix), " @f%u", context->frame);
+					if (kit_logframes == 2) {
+						snprintf(frame_suffix, sizeof(frame_suffix), " @f%uc%llu", context->frame,
+							(unsigned long long)kit_abs_cycle68k(context->cycles));
+					} else {
+						snprintf(frame_suffix, sizeof(frame_suffix), " @f%u", context->frame);
+					}
 				}
 				if (is_stdout_enabled()) {
 					init_terminal();

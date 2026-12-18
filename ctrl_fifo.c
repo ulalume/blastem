@@ -10,7 +10,9 @@
 //                             lines applied at exact video frames, so a driving sequence and
 //                             its screenshots replay identically run to run (see kit_script.h)
 //   frame                     print "KIT FRAME frame=<N>" for the frame being rendered
-//   logframes on|off          tag KDEBUG MESSAGE lines with the frame they came from
+//   logframes on|cycles|off   tag KDEBUG MESSAGE lines with the frame they came from (" @f<N>");
+//                             cycles: also the 68K cycle since power-on (" @f<N>c<cycle>", the
+//                             clock of KIT HIT end=)
 //   burst <count> <prefix>    save <count> CONSECUTIVE frames to <prefix>00000.png, ...
 //                             ("burst 0" cancels). Every frame is captured, unlike a loop of
 //                             screenshot commands, which only samples what the socket
@@ -27,7 +29,8 @@
 //                             so the log ends at a fixed frame; "run" (default) keeps going.
 //                             Sticky until changed.
 //   pause / resume            pause or resume emulation; the socket stays live while paused
-//   prof ...                  profiler: see kit_prof.h (bracket, func, lap, clear, log, hits)
+//   prof ...                  profiler: see kit_prof.h (bracket, func, lap, clear, log,
+//                             hits on [<name>...] | off)
 //                             addresses: hex, or with `sym` / --sym a symbol name or name+hex
 //   sym <file>                load symbol names for prof addresses: an ELF or `nm` output
 //   prof count <start_hex> <end_hex> [<path>]
@@ -44,7 +47,9 @@
 //
 // Buttons: up down left right a b c x y z start mode
 //
-// --ctrl PATH / --init FILE set the same paths as the variables (ctrl_fifo_set_paths). With
+// --ctrl PATH / --init FILE set the same paths as the variables (ctrl_fifo_set_paths). A test run
+// (--headless) opens a socket only with --ctrl and ignores BLASTEM_CTRL_SOCK; BLASTEM_CTRL_INIT
+// applies in every run. With
 // --out DIR, relative screenshot/burst/vramdump/prof count paths resolve against DIR.
 //
 // Unix-domain sockets (AF_UNIX) work identically on Linux, macOS, and Windows 10+, so this is
@@ -217,10 +222,12 @@ static void process_command(char *line)
 		char *state = strtok(NULL, " \t");
 		if (state && !strcmp(state, "on")) {
 			kit_script_set_logframes(1);
+		} else if (state && !strcmp(state, "cycles")) {
+			kit_script_set_logframes(2);
 		} else if (state && !strcmp(state, "off")) {
 			kit_script_set_logframes(0);
 		} else {
-			warning("ctrl_sock: expected 'logframes <on|off>'\n");
+			warning("ctrl_sock: expected 'logframes <on|cycles|off>'\n");
 		}
 	} else if (!strcmp(cmd, "prof")) {
 		char *sub = strtok(NULL, " \t");
@@ -330,10 +337,14 @@ static void process_command(char *line)
 			char *state = strtok(NULL, " \t");
 			if (state && !strcmp(state, "on")) {
 				kit_prof_set_hits(1);
+				for (char *name = strtok(NULL, " \t"); name; name = strtok(NULL, " \t"))
+				{
+					kit_prof_hits_only(name);
+				}
 			} else if (state && !strcmp(state, "off")) {
 				kit_prof_set_hits(0);
 			} else {
-				warning("ctrl_sock: expected 'prof hits <on|off>'\n");
+				warning("ctrl_sock: expected 'prof hits on [<name>...]' or 'prof hits off'\n");
 			}
 		} else {
 			warning("ctrl_sock: unknown prof subcommand '%s'\n", sub);

@@ -27,7 +27,7 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
 
 | variable | effect |
 |---|---|
-| `BLASTEM_CTRL_SOCK=<path>` | bind a Unix-domain control socket: pad input, screenshots, frame scripts, profiler (commands in `ctrl_fifo.c`'s header) |
+| `BLASTEM_CTRL_SOCK=<path>` | bind a Unix-domain control socket: pad input, screenshots, frame scripts, profiler (commands in `ctrl_fifo.c`'s header). Ignored by `--headless` runs: they open a socket only with `--ctrl` |
 | `BLASTEM_CTRL_INIT=<file>` | run `<file>`'s control commands after the machine is created, before its first instruction (frame scripts, VRAM hash, profiler, `speed max` from frame 0) |
 | `BLASTEM_NO_GUI=1` | errors go to stdout/stderr instead of a modal dialog (not on Windows) |
 | `BLASTEM_FREEZE_ACTION=fatal\|ask\|debug\|ignore` | what a machine freeze does; overrides `ui.machine_freeze_action` |
@@ -47,7 +47,8 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
 
 - `KIT PROF` row N is printed when video frame N ends, after the last bottom-border line shown (NTSC with the
   default overscan: line 231, ~3,500 68K cycles after V-Int); it sums the hits that closed since row N-1, so one row
-  can hold two game frames' hits. `prof hits on` prints each hit (`KIT HIT`, format in `kit_prof.h`). `--sym FILE`
+  can hold two game frames' hits. `prof hits on [<name>...]` prints each hit (`KIT HIT`, format in `kit_prof.h`) with
+  its end as a 68K cycle since power-on; `logframes cycles` stamps KDEBUG lines with the same clock. `--sym FILE`
   (or `sym FILE`) loads an ELF's `.symtab` or `nm` output so prof addresses can be names or `name+hex`.
 
 - `prof count <start> <end> [<path>]` counts every execution of each instruction address in a range in one run
