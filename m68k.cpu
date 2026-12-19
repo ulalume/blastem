@@ -2076,17 +2076,20 @@ m68k_save_dst
 	invalid M 7 R 5
 	invalid M 7 R 6
 	invalid M 7 R 7
+	#68000 (Yacht): Dn np n = 6; memory <ea> (with its read) then np nw, e.g. -(An) n nr np nw = 14
+	local tmp 16
 	m68k_fetch_dst_ea M R 1
-	lsl status 8 scratch1
-	or ccr scratch1 scratch1
-	mov scratch1 dst
+	lsl status 8 tmp
+	or ccr tmp tmp
 	if M
-		cycles 4
+		m68k_prefetch
+		mov tmp scratch1
+		m68k_save_dst 1
 	else
+		mov tmp dst
 		cycles 2
+		m68k_prefetch
 	end
-	m68k_save_dst 1
-	m68k_prefetch
 
 01000000ZZMMMRRR negx
 	invalid M 1
@@ -2916,7 +2919,28 @@ m68k_calc_ea
 	invalid M 7 R 7
 	local tmp 32
 	
-	m68k_calc_ea M R 2
+	#68000 bus order (Yacht): (An) np nS ns np; (d16,An) (xxx).W (d16,PC) n np nS ns np;
+	#(d8,An,Xn) (d8,PC,Xn) n nn np nS ns np; (xxx).L np np nS ns np. The first extension
+	#word is already in IRC, so the target fetch closes the instruction with no extra cycles.
+	#(An) has no extension word: its first np is the idle 4 here.
+	switch M
+	case 2
+		cycles 4
+	case 5
+		cycles 2
+	case 6
+		cycles 6
+	case 7
+		switch R
+		case 0
+			cycles 2
+		case 2
+			cycles 2
+		case 3
+			cycles 6
+		end
+	end
+	m68k_calc_ea M R 0
 	tmp = ea
 	
 	a7 -= 4
@@ -2925,7 +2949,6 @@ m68k_calc_ea
 	
 	pc = tmp
 	
-	cycles 4
 	m68k_prefetch
 
 0100111011MMMRRR jmp
@@ -2938,10 +2961,28 @@ m68k_calc_ea
 	invalid M 7 R 6
 	invalid M 7 R 7
 	
-	m68k_calc_ea M R 2
+	#68000 bus order (Yacht): (An) np np; (d16,An) (xxx).W (d16,PC) n np np;
+	#(d8,An,Xn) (d8,PC,Xn) n nn np np; (xxx).L np np np (see jsr).
+	switch M
+	case 2
+		cycles 4
+	case 5
+		cycles 2
+	case 6
+		cycles 6
+	case 7
+		switch R
+		case 0
+			cycles 2
+		case 2
+			cycles 2
+		case 3
+			cycles 6
+		end
+	end
+	m68k_calc_ea M R 0
 	pc = ea
 	
-	cycles 4
 	m68k_prefetch
 
 m68k_movem_reg_to_mem
