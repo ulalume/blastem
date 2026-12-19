@@ -1001,9 +1001,6 @@ void kit_run_setup(const char *rom, uint8_t b_mode)
 		}
 		free(path);
 	}
-	if (sym_path && kit_sym_load(sym_path)) {
-		usage_error("cannot read symbols from %s", sym_path);
-	}
 	ctrl_fifo_set_paths(ctrl_path, init_file, kit_headless);
 	if (kit_headless) {
 		force_no_terminal();
@@ -1019,6 +1016,10 @@ void kit_run_setup(const char *rom, uint8_t b_mode)
 			timeout_frames = 18000;
 		}
 		render_set_headless();
+	}
+	// after force_no_terminal(): the KIT SYM line must not open a console on Windows (stdout would leave the pipe)
+	if (sym_path && kit_sym_load(sym_path)) {
+		usage_error("cannot read symbols from %s", sym_path);
 	}
 	if (timeout_secs) {
 		render_thread thread;
