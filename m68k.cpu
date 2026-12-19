@@ -2086,7 +2086,8 @@ m68k_save_dst
 		mov tmp scratch1
 		m68k_save_dst 1
 	else
-		mov tmp dst
+		#word move: the upper word of Dn stays
+		mov tmp dst 1
 		cycles 2
 		m68k_prefetch
 	end
