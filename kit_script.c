@@ -22,6 +22,7 @@ enum {
 	KS_BURST,
 	KS_LOG,
 	KS_VDUMP,
+	KS_RDUMP,
 	KS_CMD,
 	KS_EXPECT,
 	KS_EXIT
@@ -304,12 +305,12 @@ static uint8_t parse_file(const char *path, uint32_t *cap, uint32_t *prev_frame,
 				up->frame = (uint32_t)frame + (uint32_t)atoi(len);
 			}
 		} else if (!strcmp(verb, "shot") || !strcmp(verb, "log") || !strcmp(verb, "vramdump")
-			|| !strcmp(verb, "cmd") || !strcmp(verb, "expect")) {
+			|| !strcmp(verb, "ramdump") || !strcmp(verb, "cmd") || !strcmp(verb, "expect")) {
 			char *rest = strtok(NULL, "");
 			rest = rest ? trim(rest) : NULL;
 			if (!rest || !*rest || strlen(rest) >= KIT_SCRIPT_TEXT_LEN) {
 				fclose(f);
-				script_error(path, lineno, "expected '<frame> shot|log|vramdump|cmd|expect <text>'");
+				script_error(path, lineno, "expected '<frame> shot|log|vramdump|ramdump|cmd|expect <text>'");
 				return 1;
 			}
 			if (verb[0] == 'c' && (!strncmp(rest, "script", 6) && (!rest[6] || rest[6] == ' ' || rest[6] == '\t'))) {
@@ -320,9 +321,9 @@ static uint8_t parse_file(const char *path, uint32_t *cap, uint32_t *prev_frame,
 			kit_action *a = push_action(cap);
 			a->frame = (uint32_t)frame;
 			a->kind = verb[0] == 's' ? KS_SHOT : verb[0] == 'l' ? KS_LOG : verb[0] == 'v' ? KS_VDUMP
-				: verb[0] == 'c' ? KS_CMD : KS_EXPECT;
+				: verb[0] == 'r' ? KS_RDUMP : verb[0] == 'c' ? KS_CMD : KS_EXPECT;
 			a->section = section;
-			if (a->kind == KS_SHOT || a->kind == KS_VDUMP) {
+			if (a->kind == KS_SHOT || a->kind == KS_VDUMP || a->kind == KS_RDUMP) {
 				char *out = kit_out_path(rest);
 				snprintf(a->text, sizeof(a->text), "%s", out);
 				free(out);
@@ -539,6 +540,12 @@ static void apply_action(kit_action *a, uint32_t target)
 		// taken at the end of this frame: the same state as its KIT VHASH line and its shot
 		kit_prof_request_vramdump(a->text);
 		snprintf(line, sizeof(line), "KIT SCRIPT frame=%u at=%u vramdump %s",
+			script_frame_now, target, a->text);
+		break;
+	case KS_RDUMP:
+		// the same frame boundary as vramdump: the end of this frame
+		kit_prof_request_ramdump(a->text);
+		snprintf(line, sizeof(line), "KIT SCRIPT frame=%u at=%u ramdump %s",
 			script_frame_now, target, a->text);
 		break;
 	case KS_CMD:

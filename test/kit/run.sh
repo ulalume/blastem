@@ -54,6 +54,19 @@ check hits-filter-lines "360 0 rising" "$(awk '$2=="HIT"{if($4=="s")s++;else o++
 printf 'logframes cycles\n' > "$T/lfc.init"
 run 0 logframes-cycles $H --init "$T/lfc.init" pass.bin
 grep -qE '^KDEBUG MESSAGE: ROMTEST_EXIT 0 @f[0-9]+c[0-9]+$' "$T/logframes-cycles.log"; check logframes-cycles-line 0 $?
+# ramdump from the control socket (--init: frame 0) and a script line (frame 30), both under --out;
+# KITRDMP1 header: frame, 19 registers, 64 KB RAM; sr (register 17) in supervisor mode, IPL 7
+printf 'ramdump ram0.bin\n' > "$T/rd.init"
+printf '30 ramdump ram30.bin\n31 exit 0\n' > "$T/rd.script"
+run 0 ramdump $H --init "$T/rd.init" --script "$T/rd.script" --out "$T" blank.bin
+check ramdump-file "KITRDMP1 30 19 65536 65632 27" "$(head -c 8 "$T/ram30.bin") $(od -An -tu4 -j8 -N12 "$T/ram30.bin" | tr -s ' \n' '  ' | sed 's/^ //;s/ $//') $(wc -c < "$T/ram30.bin" | tr -d ' ') $(od -An -tx1 -j89 -N1 "$T/ram30.bin" | tr -d ' \n')"
+check ramdump-lines "2" "$(grep -cE '^KIT RDUMP frame=(0|30) file=.*ram(0|30)\.bin$' "$T/ramdump.log")"
+# watchlog stack: blank.bin's "bsr wait_line" pushes its return address; each write of its low word
+# is followed by a KIT WATCHSTACK line whose first entry (+0) is that return address
+printf 'watchlog add fffdfe\nwatchlog stack 4\nwatchlog stack x\n' > "$T/ws.init"
+run 124 watchstack $H --timeout 3 --init "$T/ws.init" blank.bin
+check watchstack-lines "6 ok" "$(awk '$2=="WATCH"&&$6~/^addr=/{n++;split($7,v,"=");getline s;if(s!~("^KIT WATCHSTACK sp=fffdfc \\+0:00" v[2]))bad=1} END{print n+0, (bad?"bad":"ok")}' "$T/watchstack.log")"
+grep -q "expected 'watchlog stack <n>'" "$T/watchstack.log"; check watchstack-usage 0 $?
 printf 'total 1000 1%%\nn 7 exact last\n' > "$T/base-ok.txt"
 printf 'total 900 1%%\n' > "$T/base-bad.txt"
 printf 'total 1000 1%%\nnope 1 exact\n' > "$T/base-key.txt"
