@@ -15,6 +15,7 @@
 //   <frame> log <text>               echo "KIT SCRIPT frame=<N> ... log <text>"
 //   <frame> vramdump <path>          KITVDMP1 snapshot of the end of <frame> (the state its KIT VHASH
 //                                    line hashes and its shot shows); one per frame
+//   <frame> ramdump <path>           KITRDMP1 work RAM + 68K registers at the end of <frame> (interpreter core)
 //   <frame> press <port> <buttons> <n>  down now, up n frames later
 //   <frame> cmd <command>            run a control command (ctrl_fifo.c); "0 cmd" runs before reset
 //   <frame> expect <text>            fail (exit 100) unless a KDEBUG line before <frame> contained <text>

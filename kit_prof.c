@@ -15,6 +15,9 @@
 #else
 #include "m68k_core.h"
 #endif
+#include "system.h"
+#include "blastem.h"
+#include "genesis.h"
 
 #define KIT_PROF_MAX_BRACKETS 8
 #define KIT_PROF_NAME_LEN     32
@@ -866,11 +869,43 @@ void kit_watch_add(uint32_t addr)
 	kit_watch_addr[kit_watch_count++] = addr;
 }
 
+// "watchlog stack <n>": each KIT WATCH line is followed by "KIT WATCHSTACK sp=<a7> +<off>:<long> ..." with the
+// longwords from a7 up to the top of work RAM that look like return addresses (even, 0x200..0x3FFFFF), at most
+// <n> (0 = off, 256 max), so the call chain of the write can be read back. Data that looks like code addresses
+// gives extra entries. <off> is hex. Interpreter core only, as watchlog.
+static uint32_t kit_watch_stack_longs;
+
+void kit_watch_set_stack(uint32_t longs)
+{
+	kit_watch_stack_longs = longs > 256 ? 256 : longs;
+}
+
+static void kit_watch_emit_stack(struct m68k_context *context)
+{
+	if (!kit_watch_stack_longs || !current_system || current_system->type != SYSTEM_GENESIS) {
+		return;
+	}
+	genesis_context *gen = (genesis_context *)current_system;
+	uint32_t sp = context->aregs[7] & 0xFFFFFF;
+	static char line[256 * 18 + 64];
+	int n = snprintf(line, sizeof(line), "KIT WATCHSTACK sp=%06x", sp);
+	uint32_t found = 0;
+	for (uint32_t a = sp & ~1u; a >= 0xFF0000 && a + 4 <= 0x1000000 && found < kit_watch_stack_longs; a += 2) {
+		uint32_t v = ((uint32_t)gen->work_ram[(a & 0xFFFF) >> 1] << 16) | gen->work_ram[((a + 2) & 0xFFFF) >> 1];
+		if (v >= 0x200 && v < 0x400000 && !(v & 1)) {
+			n += snprintf(line + n, sizeof(line) - n, " +%x:%06x", a - sp, v);
+			found++;
+		}
+	}
+	kit_emit_line(line);
+}
+
 void kit_watch_clear(void)
 {
 	kit_watch_count = 0;
 	kit_watch_emitted = 0;
 	kit_watch_suppressed = 0;
+	kit_watch_stack_longs = 0;
 }
 
 // Called from the interpreter write helpers (m68k_util.c) only when kit_watch_count != 0. A watched
@@ -897,6 +932,7 @@ void kit_watch_check(struct m68k_context *context, uint32_t addr, uint32_t val, 
 			kit_cur_frame, context->cycles / div, kit_ctx_pc(context) & 0xFFFFFF,
 			addr & 0xFFFFFF, maskval, (unsigned)(size * 8));
 		kit_emit_line(line);
+		kit_watch_emit_stack(context);
 		kit_watch_emitted++;
 	}
 }
@@ -1027,6 +1063,108 @@ static void kit_prof_do_vramdump(struct vdp_context *vdp, const char *path)
 	kit_emit_line(line);
 }
 
+// ===========================================================================
+// FEATURE C2: ramdump -- one-shot binary 68K work RAM + register snapshot.
+// ===========================================================================
+//
+// Binary file format ("KITRDMP1"), taken at the same frame boundary as vramdump; multi-byte header
+// fields little-endian:
+//
+//   offset  size            field
+//   0       8                magic "KITRDMP1" (no trailing NUL)
+//   8       4 (u32)           frame        -- the frame that just ended (as in KIT RDUMP frame=)
+//   12      4 (u32)           reg_count    -- u32 registers that follow (19)
+//   16      4 (u32)           ram_size     -- bytes of work RAM that follow (65536)
+//   20      reg_count*4       d0-d7, a0-a7 (a7 = the active stack pointer), pc (address of the next
+//                             instruction), sr (16 bits, CCR included), other_sp (the inactive stack
+//                             pointer: USP in supervisor mode, SSP in user mode); u32 LE each
+//   ...     ram_size          work RAM 0xFF0000-0xFFFFFF in 68000 byte order (big-endian words)
+//
+// A reader must use reg_count and ram_size from the header: later versions may append registers.
+#define KIT_RDUMP_MAGIC "KITRDMP1"
+#define KIT_RDUMP_REGS 19
+#define KIT_RDUMP_QUEUE 8
+static char   *ramdump_pending[KIT_RDUMP_QUEUE];  // taken in order at the next frame boundary
+static uint8_t ramdump_count;
+
+void kit_prof_request_ramdump(const char *path)
+{
+	if (!path || !*path) {
+		return;
+	}
+	if (ramdump_count == KIT_RDUMP_QUEUE) {
+		warning("kit_prof: more than %d ramdumps pending in one frame, ignoring '%s'\n", KIT_RDUMP_QUEUE, path);
+		return;
+	}
+	ramdump_pending[ramdump_count++] = strdup(path);
+}
+
+static void kit_prof_do_ramdump(struct vdp_context *vdp, const char *path)
+{
+#ifdef NEW_CORE
+	if (!current_system || current_system->type != SYSTEM_GENESIS) {
+		warning("kit_prof: ramdump needs a Genesis system, ignoring '%s'\n", path);
+		return;
+	}
+	genesis_context *gen = (genesis_context *)current_system;
+	m68k_context *m = gen->m68k;
+	char tmp_path[1200];
+	int n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+	if (n <= 0 || n >= (int)sizeof(tmp_path)) {
+		warning("kit_prof: ramdump path too long, ignoring '%s'\n", path);
+		return;
+	}
+	FILE *f = fopen(tmp_path, "wb");
+	if (!f) {
+		warning("kit_prof: ramdump failed to open '%s' for writing\n", tmp_path);
+		return;
+	}
+	uint32_t sr = (uint32_t)m->status << 8 | (m->xflag ? 0x10 : 0) | (m->nflag ? 0x08 : 0) | (m->zflag ? 0x04 : 0)
+		| (m->vflag ? 0x02 : 0) | (m->cflag ? 0x01 : 0);
+	uint32_t regs[KIT_RDUMP_REGS];
+	for (int i = 0; i < 8; i++) {
+		regs[i] = m->dregs[i];
+		regs[8 + i] = m->aregs[i];
+	}
+	regs[16] = (m->pc - 2) & 0xFFFFFF; // the interpreter's pc is past the prefetched opcode
+	regs[17] = sr;
+	regs[18] = m->other_sp;
+	uint8_t ok = fwrite(KIT_RDUMP_MAGIC, 1, 8, f) == 8;
+	ok = ok && kit_vdump_write_u32le(f, vdp->frame);
+	ok = ok && kit_vdump_write_u32le(f, KIT_RDUMP_REGS);
+	ok = ok && kit_vdump_write_u32le(f, 0x10000);
+	for (int i = 0; i < KIT_RDUMP_REGS && ok; i++) {
+		ok = kit_vdump_write_u32le(f, regs[i]);
+	}
+	for (uint32_t i = 0; i < 0x8000 && ok; i++) {
+		uint8_t b[2] = { (uint8_t)(gen->work_ram[i] >> 8), (uint8_t)gen->work_ram[i] };
+		ok = fwrite(b, 1, 2, f) == 2;
+	}
+	if (fclose(f) != 0) {
+		ok = 0;
+	}
+	if (!ok) {
+		warning("kit_prof: ramdump write error for '%s'\n", tmp_path);
+		remove(tmp_path);
+		return;
+	}
+#ifdef _WIN32
+	remove(path); // Windows rename() does not overwrite an existing destination file
+#endif
+	if (rename(tmp_path, path) != 0) {
+		warning("kit_prof: ramdump rename '%s' -> '%s' failed\n", tmp_path, path);
+		remove(tmp_path);
+		return;
+	}
+	char line[1200];
+	snprintf(line, sizeof(line), "KIT RDUMP frame=%u file=%s", vdp->frame, path);
+	kit_emit_line(line);
+#else
+	(void)vdp;
+	warning("kit_prof: ramdump is unsupported on the JIT core build, ignoring '%s'\n", path);
+#endif
+}
+
 void kit_prof_frame(struct vdp_context *vdp)
 {
 	if (vdp->frame == kit_last_frame) {
@@ -1065,6 +1203,12 @@ void kit_prof_frame(struct vdp_context *vdp)
 		vramdump_pending[i] = NULL;
 	}
 	vramdump_count = 0;
+	for (uint8_t i = 0; i < ramdump_count; i++) {
+		kit_prof_do_ramdump(vdp, ramdump_pending[i]);
+		free(ramdump_pending[i]);
+		ramdump_pending[i] = NULL;
+	}
+	ramdump_count = 0;
 
 	// Profiler bookkeeping runs whenever brackets exist (so the anchor stays fresh and the
 	// per-frame accumulators never grow across frames), or when logging a total-only line.

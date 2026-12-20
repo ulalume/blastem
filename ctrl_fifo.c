@@ -19,6 +19,8 @@
 //                             round-trip happens to land on.
 //   vramdump <path>           dump a binary VRAM/CRAM/VSRAM/regs snapshot at the next frame
 //                             boundary (KITVDMP1 format; see kit_prof.c for the file layout)
+//   ramdump <path>            dump 68K work RAM and registers at the next frame boundary
+//                             (KITRDMP1 format, see kit_prof.c; interpreter core only)
 //   speed max|<percent>       emulation speed: "max" never waits for the audio device (as fast as
 //                             the host allows; audio is dropped), a percentage is the existing
 //                             speed setting (100 = real time). Emulated results are the same at
@@ -50,7 +52,7 @@
 // --ctrl PATH / --init FILE set the same paths as the variables (ctrl_fifo_set_paths). A test run
 // (--headless) opens a socket only with --ctrl and ignores BLASTEM_CTRL_SOCK; BLASTEM_CTRL_INIT
 // applies in every run. With
-// --out DIR, relative screenshot/burst/vramdump/prof count paths resolve against DIR.
+// --out DIR, relative screenshot/burst/vramdump/ramdump/prof count paths resolve against DIR.
 //
 // Unix-domain sockets (AF_UNIX) work identically on Linux, macOS, and Windows 10+, so this is
 // one transport for all three. Input is injected through the same gamepad_down/up entry points
@@ -359,7 +361,7 @@ static void process_command(char *line)
 		} else {
 			warning("ctrl_sock: expected 'sym <file>'\n");
 		}
-	} else if (!strcmp(cmd, "vramdump")) {
+	} else if (!strcmp(cmd, "vramdump") || !strcmp(cmd, "ramdump")) {
 		char *path = strtok(NULL, "");
 		while (path && (*path == ' ' || *path == '\t')) {
 			path++;
@@ -367,10 +369,14 @@ static void process_command(char *line)
 		if (path && *path) {
 			kit_prof_bind_system();
 			char *out = kit_out_path(path);
-			kit_prof_request_vramdump(out);
+			if (cmd[0] == 'v') {
+				kit_prof_request_vramdump(out);
+			} else {
+				kit_prof_request_ramdump(out);
+			}
 			free(out);
 		} else {
-			warning("ctrl_sock: expected 'vramdump <path>'\n");
+			warning("ctrl_sock: expected '%s <path>'\n", cmd);
 		}
 	} else if (!strcmp(cmd, "vramhash")) {
 		char *state = strtok(NULL, " \t");
@@ -432,10 +438,18 @@ static void process_command(char *line)
 				return;
 			}
 			kit_watch_add((uint32_t)strtoul(addr, NULL, 16));
+		} else if (sub && !strcmp(sub, "stack")) {
+			char *n = strtok(NULL, " \t"), *end = NULL;
+			unsigned long longs = n ? strtoul(n, &end, 10) : 0;
+			if (!n || *end) {
+				warning("ctrl_sock: expected 'watchlog stack <n>'\n");
+				return;
+			}
+			kit_watch_set_stack((uint32_t)(longs > 256 ? 256 : longs));
 		} else if (sub && !strcmp(sub, "clear")) {
 			kit_watch_clear();
 		} else {
-			warning("ctrl_sock: expected 'watchlog <add <addr_hex>|clear>'\n");
+			warning("ctrl_sock: expected 'watchlog <add <addr_hex>|stack <n>|clear>'\n");
 		}
 #else
 		warning("watchlog: unsupported on the JIT core build\n");

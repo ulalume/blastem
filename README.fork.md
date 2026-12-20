@@ -39,7 +39,7 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
 ## Control socket commands (summary)
 
 `pad`, `screenshot`, `burst`, `script` (frame-keyed input and captures), `scriptend hold|run`, `frame`,
-`logframes`, `vramhash`, `vramdump`, `prof bracket|func|lap|count|countdump|clear|log|hits`, `sym`, `hud`, `watchlog`,
+`logframes`, `vramhash`, `vramdump`, `ramdump`, `prof bracket|func|lap|count|countdump|clear|log|hits`, `sym`, `hud`, `watchlog`,
 `speed max|<percent>`, `pause`, `resume`. Output lines start with `KIT `. Full syntax: the header comments of `ctrl_fifo.c`,
 `kit_prof.h` and `kit_script.h`.
 
@@ -57,7 +57,7 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
   hooks the breakpoint loop that `cpu_dsl.py` generates (`M68K_PC_HOOK`, defined in `m68k_util.c`).
 - `scriptend hold` (and `pause`, any `system_request_exit`) stops the 68000 at once, so a hold ends on the exact
   frame: the loops `cpu_dsl.py` generates return when `M68K_SHOULD_RETURN(context)` (`m68k_util.c`) is set.
-  Interpreter core only, as the PC hook (also `watchlog`).
+  Interpreter core only, as the PC hook (also `watchlog`, `ramdump`).
 - gdb single step uses the fork's `gdb_m68k_read_long` (`gdb_remote.c`), not upstream's `m68k_read_long`, which
   shifts the low word and puts the breakpoint after `rts`/`rte` at a wrong address.
 - Mixed H32/H40 frames (off by default): a frame that switches width mid-frame is shown at the H40 width with its

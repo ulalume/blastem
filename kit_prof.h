@@ -134,6 +134,10 @@ extern uint32_t kit_watch_count;
 // KIT WATCH line when [addr, addr+size) covers any watched byte.
 void kit_watch_add(uint32_t addr);
 void kit_watch_clear(void);
+// "watchlog stack <n>": after each KIT WATCH line, "KIT WATCHSTACK sp=<a7> +<off>:<long> ..." lists up to
+// <n> (0 = off, max 256) longwords from a7 to the top of work RAM that look like return addresses (even,
+// 0x200-0x3FFFFF), so the call chain of the write can be read back. "watchlog clear" turns it off too.
+void kit_watch_set_stack(uint32_t longs);
 void kit_watch_check(struct m68k_context *context, uint32_t addr, uint32_t val, uint8_t size);
 
 // ---------------------------------------------------------------------------
@@ -147,6 +151,14 @@ void kit_watch_check(struct m68k_context *context, uint32_t addr, uint32_t val, 
 // second call before the pending dump is serviced replaces the path (only the latest one fires).
 // Zero cost when never called: kit_prof_frame's pending check is a single null-pointer test.
 void kit_prof_request_vramdump(const char *path);
+
+// ---------------------------------------------------------------------------
+// FEATURE C2: ramdump (one-shot binary 68K work RAM + register snapshot) -- NEW_CORE interpreter only.
+// ---------------------------------------------------------------------------
+
+// Queue a dump like kit_prof_request_vramdump (same frame boundary, up to 8 per frame): a KITRDMP1
+// file (format above kit_prof_do_ramdump() in kit_prof.c) and "KIT RDUMP frame=<N> file=<path>".
+void kit_prof_request_ramdump(const char *path);
 
 // ---------------------------------------------------------------------------
 // FEATURE D: prof count (per-instruction execution counts) -- NEW_CORE interpreter only.
