@@ -46,7 +46,7 @@ static uint32_t num_scripts;
 static int32_t tail = 30;
 static char *snap_path;
 static uint32_t stable_frames = 10;
-static char *prof_out, *init_file, *ctrl_path, *bench_path;
+static char *prof_out, *init_file, *ctrl_path, *bench_path, *sym_path;
 static uint8_t bench_write, no_stale_check, sram_mode, sram_set;
 static char *sram_dir;
 
@@ -95,7 +95,9 @@ static const char help_text[] =
 	"  --stable-frames K     K for --snap-stable (default 10)\n"
 	"  --prof-out FILE       KIT lines (PROF, VHASH, SCRIPT, ...) to FILE instead of stdout\n"
 	"  --init FILE           control commands run before the first instruction (BLASTEM_CTRL_INIT)\n"
-	"  --ctrl PATH           control socket (BLASTEM_CTRL_SOCK); headless: off unless given\n"
+	"  --sym FILE            symbol names for prof addresses: the ROM's ELF or nm output\n"
+	"  --ctrl PATH           control socket (BLASTEM_CTRL_SOCK); --headless opens one only with\n"
+	"                        --ctrl and ignores BLASTEM_CTRL_SOCK (BLASTEM_CTRL_INIT still applies)\n"
 	"  --send PATH 'C; C'    send commands to a running instance's socket and exit\n"
 	"  --sram none|keep|DIR  none: empty, never written (headless default); keep: save folder\n"
 	"                        (window default); DIR: saves in DIR\n"
@@ -111,6 +113,17 @@ static const char help_text[] =
 	"  <frame> log <text>                  <frame> vramdump <file>\n"
 	"  <frame> cmd <control command>       <frame> expect <text>\n"
 	"  <frame> exit [n]                    anchor <text> [+N|-N]\n"
+	"\n"
+	"Profiler (control commands: --init file, script 'cmd' lines, --ctrl):\n"
+	"  prof func|bracket|lap|count ...  addresses in hex, or with --sym names and name+hex\n"
+	"  prof log on   KIT PROF frame=N total=T <name>=<cycles>:<hits> per video frame: row N sums\n"
+	"                the hits that closed in frame N, which ends after the last bottom-border line\n"
+	"                shown (NTSC, default overscan: line 231, ~3500 cycles after V-Int starts);\n"
+	"                a row can hold two game frames' hits, or none\n"
+	"  prof hits on [<name>...]  KIT HIT frame=F <name> at=A cycles=C row=R end=E, one line per hit\n"
+	"                when it closes: F row it began in, A 68K cycles after row F began (-1: unknown),\n"
+	"                R row counting it, E 68K cycle since power-on; names: only those brackets\n"
+	"  logframes on|cycles  ' @f<N>' (cycles: ' @f<N>c<E>') after each KDEBUG MESSAGE line\n"
 	"\n"
 	"A ROM that prints (KDEBUG) exactly 'ROMTEST_EXIT n' (n 0-99) ends a headless run with code n.\n"
 	"Exit codes: 0-99 ROMTEST_EXIT or script exit; 100 script failed (parse error, expect, warn,\n"
@@ -234,7 +247,7 @@ int kit_run_parse(int argc, char **argv, int i)
 	}
 	static const char *with_value[] = {
 		"--timeout", "--script", "--out", "--tail", "--snap-stable", "--stable-frames", "--prof-out",
-		"--init", "--ctrl", "--sram", "--bench", NULL
+		"--init", "--ctrl", "--sram", "--bench", "--sym", NULL
 	};
 	static const char *flags[] = {"--headless", "--bench-write", "--no-stale-check", NULL};
 	uint8_t needs_value = 0, known = 0;
@@ -296,6 +309,8 @@ int kit_run_parse(int argc, char **argv, int i)
 		prof_out = strdup(val);
 	} else if (!strcmp(name, "--init")) {
 		init_file = strdup(val);
+	} else if (!strcmp(name, "--sym")) {
+		sym_path = strdup(val);
 	} else if (!strcmp(name, "--ctrl")) {
 		ctrl_path = strdup(val);
 	} else if (!strcmp(name, "--sram")) {
@@ -1001,6 +1016,10 @@ void kit_run_setup(const char *rom, uint8_t b_mode)
 			timeout_frames = 18000;
 		}
 		render_set_headless();
+	}
+	// after force_no_terminal(): the KIT SYM line must not open a console on Windows (stdout would leave the pipe)
+	if (sym_path && kit_sym_load(sym_path)) {
+		usage_error("cannot read symbols from %s", sym_path);
 	}
 	if (timeout_secs) {
 		render_thread thread;

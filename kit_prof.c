@@ -28,6 +28,9 @@ typedef struct {
 	uint32_t hits;          // completed brackets this frame
 	uint32_t entry_sp;      // func: a7 at entry (points at the return address)
 	uint32_t ret_addr;      // func: return address of the open call (breakpoint armed while active)
+	uint32_t hit_frame;     // prof hits: row the open hit started in
+	int32_t  hit_at;        // prof hits: 68K cycles from that row's start to the hit's start (-1: unknown)
+	uint8_t  hit_sel;       // prof hits <names>: this bracket is one of them
 	uint8_t  num_ends;
 	uint8_t  in_use;
 	uint8_t  active;        // bracket: currently inside [start,end). lap: a previous pass is held
@@ -38,9 +41,18 @@ typedef struct {
 static kit_bracket brackets[KIT_PROF_MAX_BRACKETS];
 static uint8_t     num_brackets;
 static uint8_t     prof_log_enabled;
+static uint8_t     prof_hits_enabled;
+static uint8_t     prof_hits_filter;   // prof hits on <names>: only brackets with hit_sel
 static uint8_t     vramhash_enabled;
 
 static struct m68k_context *prof_m68k;
+static struct vdp_context  *prof_vdp;
+
+// prof hits: absolute MCLK cycle where the current KIT PROF row began (rebased like the others)
+static uint32_t row_start_cycle;
+static uint8_t  have_row_start;
+// MCLK cycles taken off the shared counter by every rebase so far: rebase_total + cycles is monotonic
+static uint64_t rebase_total;
 
 // Per-frame total anchor: absolute MCLK cycle at the previous frame emission.
 static uint32_t last_frame_cycle;
@@ -147,6 +159,39 @@ static uint32_t kit_ctx_pc(struct m68k_context *c)
 
 static void kit_prof_handler(void *vcontext, uint32_t pc);
 
+uint64_t kit_abs_cycle68k(uint32_t mclk)
+{
+	return (rebase_total + mclk) / clock_divider();
+}
+
+static uint8_t hit_logged(const kit_bracket *b)
+{
+	return prof_hits_enabled && (!prof_hits_filter || b->hit_sel);
+}
+
+// prof hits: a bracket opened at cycle `now`
+static void hit_open(kit_bracket *b, uint32_t now)
+{
+	if (!hit_logged(b)) {
+		return;
+	}
+	b->hit_frame = prof_vdp ? prof_vdp->frame : 0;
+	b->hit_at = have_row_start ? (int32_t)((now - row_start_cycle) / clock_divider()) : -1;
+}
+
+// prof hits: a bracket closed at cycle `now`, `len` MCLK after it opened
+static void hit_close(kit_bracket *b, uint32_t now, uint32_t len)
+{
+	if (!hit_logged(b)) {
+		return;
+	}
+	char line[160];
+	snprintf(line, sizeof(line), "KIT HIT frame=%u %s at=%d cycles=%u row=%u end=%llu", b->hit_frame, b->name,
+		b->hit_at, len / clock_divider(), prof_vdp ? prof_vdp->frame : 0,
+		(unsigned long long)kit_abs_cycle68k(now));
+	kit_emit_line(line);
+}
+
 // Is addr still needed by some bracket's breakpoint (start, an end, a func's armed return)?
 static uint8_t prof_addr_in_use(uint32_t addr, const kit_bracket *except)
 {
@@ -197,10 +242,12 @@ static void func_pass(kit_bracket *b, struct m68k_context *context, uint32_t pc)
 			| m68k_instruction_fetch((sp + 2) & mask, context)) & mask;
 		b->start_cycle = context->cycles;
 		b->active = 1;
+		hit_open(b, context->cycles);
 		insert_breakpoint(context, b->ret_addr, kit_prof_handler);
 	} else if (b->active && pc == b->ret_addr && sp == b->entry_sp + 4) {
 		b->accum_mclk += context->cycles - b->start_cycle;
 		b->hits++;
+		hit_close(b, context->cycles, context->cycles - b->start_cycle);
 		func_disarm(b);
 	}
 }
@@ -230,15 +277,18 @@ static void kit_prof_handler(void *vcontext, uint32_t pc)
 				if (b->active) {
 					b->accum_mclk += context->cycles - b->start_cycle;
 					b->hits++;
+					hit_close(b, context->cycles, context->cycles - b->start_cycle);
 				}
 				b->start_cycle = context->cycles;
 				b->active = 1;
+				hit_open(b, context->cycles);
 			}
 			continue;
 		}
 		if (pc == b->start_addr) {
 			b->start_cycle = context->cycles;
 			b->active = 1;
+			hit_open(b, context->cycles);
 			continue;
 		}
 		for (uint8_t e = 0; e < b->num_ends; e++) {
@@ -246,6 +296,7 @@ static void kit_prof_handler(void *vcontext, uint32_t pc)
 				if (b->active) {
 					b->accum_mclk += context->cycles - b->start_cycle;
 					b->hits++;
+					hit_close(b, context->cycles, context->cycles - b->start_cycle);
 					b->active = 0;
 				}
 				break;
@@ -258,6 +309,13 @@ void kit_prof_set_context(struct m68k_context *m68k)
 {
 	if (m68k && !prof_m68k) {
 		prof_m68k = m68k;
+	}
+}
+
+void kit_prof_set_vdp(struct vdp_context *vdp)
+{
+	if (vdp && !prof_vdp) {
+		prof_vdp = vdp;
 	}
 }
 
@@ -351,12 +409,40 @@ void kit_prof_clear(void)
 	// "clear" is a full profiler reset: also drop the log-enable flag so `prof clear` on its own
 	// stops KIT PROF emission (VHASH is controlled separately by `vramhash off`).
 	prof_log_enabled = 0;
+	prof_hits_enabled = 0;
+	prof_hits_filter = 0;
+	have_row_start = 0;
 	kit_count_off();
 }
 
 void kit_prof_set_log(uint8_t on)
 {
 	prof_log_enabled = on ? 1 : 0;
+}
+
+void kit_prof_set_hits(uint8_t on)
+{
+	if (on && !prof_hits_enabled) {
+		have_row_start = 0; // known from the next frame boundary on
+	}
+	prof_hits_enabled = on ? 1 : 0;
+	prof_hits_filter = 0;
+	for (uint8_t i = 0; i < num_brackets; i++) {
+		brackets[i].hit_sel = 0;
+	}
+}
+
+uint8_t kit_prof_hits_only(const char *name)
+{
+	for (uint8_t i = 0; i < num_brackets; i++) {
+		if (brackets[i].in_use && !strcmp(brackets[i].name, name)) {
+			brackets[i].hit_sel = 1;
+			prof_hits_filter = 1;
+			return 0;
+		}
+	}
+	warning("kit_prof: prof hits: no bracket named '%s'\n", name);
+	return 1;
 }
 
 void kit_prof_set_vramhash(uint8_t on)
@@ -948,6 +1034,10 @@ void kit_prof_frame(struct vdp_context *vdp)
 	}
 	kit_last_frame = vdp->frame;
 	kit_cur_frame = vdp->frame;
+	if (prof_hits_enabled && prof_m68k) {
+		row_start_cycle = prof_m68k->cycles; // the next row, vdp->frame + 1, starts here
+		have_row_start = 1;
+	}
 
 	// watchlog per-frame rollup: flush the suppression tally, then reset the per-frame caps.
 	if (kit_watch_suppressed) {
@@ -1015,10 +1105,14 @@ void kit_prof_frame(struct vdp_context *vdp)
 
 void kit_prof_rebase(uint32_t deduction)
 {
+	rebase_total += deduction;
 	// The shared MCLK counter just had "deduction" subtracted. Re-base our saved absolute
 	// snapshots by the same amount so per-frame totals and in-flight brackets stay correct.
 	if (have_last_frame_cycle) {
 		last_frame_cycle -= deduction;
+	}
+	if (have_row_start) {
+		row_start_cycle -= deduction;
 	}
 	for (uint8_t i = 0; i < num_brackets; i++) {
 		if (brackets[i].in_use && brackets[i].active) {
@@ -1150,5 +1244,188 @@ uint8_t kit_count_dump(const char *path)
 	snprintf(line, sizeof(line), "KIT COUNT frame=%u file=%s addrs=%u total=%llu",
 		kit_cur_frame, path, lines, (unsigned long long)total);
 	kit_emit_line(line);
+	return 0;
+}
+
+// ===========================================================================
+// Symbols for prof addresses (--sym FILE / `sym FILE`): an ELF's .symtab, or `nm` output.
+// ===========================================================================
+
+typedef struct {
+	char    *name;
+	uint32_t addr;
+} kit_sym;
+
+static kit_sym *syms;
+static uint32_t num_syms, syms_cap;
+
+static void sym_add(const char *name, size_t len, uint32_t addr)
+{
+	if (!len) {
+		return;
+	}
+	if (num_syms == syms_cap) {
+		syms_cap = syms_cap ? syms_cap * 2 : 1024;
+		syms = realloc(syms, syms_cap * sizeof(kit_sym));
+	}
+	syms[num_syms].name = malloc(len + 1);
+	memcpy(syms[num_syms].name, name, len);
+	syms[num_syms].name[len] = 0;
+	syms[num_syms++].addr = addr;
+}
+
+static uint32_t elf_get(const uint8_t *p, uint8_t size, uint8_t big)
+{
+	uint32_t v = 0;
+	for (uint8_t i = 0; i < size; i++) {
+		v |= (uint32_t)p[big ? i : size - 1 - i] << (8 * (big ? size - 1 - i : i));
+	}
+	return v;
+}
+
+// 32-bit ELF: every FUNC, OBJECT or NOTYPE symbol of each SHT_SYMTAB section
+static uint8_t sym_load_elf(const uint8_t *d, size_t n)
+{
+	if (n < 52 || d[4] != 1) {
+		return 1;
+	}
+	uint8_t big = d[5] == 2;
+	uint32_t shoff = elf_get(d + 32, 4, big), shentsize = elf_get(d + 46, 2, big), shnum = elf_get(d + 48, 2, big);
+	if (shentsize < 40 || shoff > n || (uint64_t)shnum * shentsize > n - shoff) {
+		return 1;
+	}
+	for (uint32_t i = 0; i < shnum; i++) {
+		const uint8_t *sh = d + shoff + i * shentsize;
+		if (elf_get(sh + 4, 4, big) != 2) { // SHT_SYMTAB
+			continue;
+		}
+		uint32_t off = elf_get(sh + 16, 4, big), size = elf_get(sh + 20, 4, big), link = elf_get(sh + 24, 4, big);
+		if (link >= shnum || off > n || size > n - off) {
+			return 1;
+		}
+		const uint8_t *str_sh = d + shoff + link * shentsize;
+		uint32_t str_off = elf_get(str_sh + 16, 4, big), str_size = elf_get(str_sh + 20, 4, big);
+		if (str_off > n || str_size > n - str_off) {
+			return 1;
+		}
+		for (uint32_t s = 16; s + 16 <= size; s += 16) { // entry 0 is the null symbol
+			const uint8_t *e = d + off + s;
+			uint32_t name = elf_get(e, 4, big);
+			uint8_t type = e[12] & 0xF;
+			if (type > 2 || !name || name >= str_size || !elf_get(e + 14, 2, big)) { // undefined: shndx 0
+				continue;
+			}
+			const char *nm = (const char *)d + str_off + name;
+			const char *nul = memchr(nm, 0, str_size - name);
+			sym_add(nm, nul ? (size_t)(nul - nm) : str_size - name, elf_get(e + 4, 4, big));
+		}
+	}
+	return 0;
+}
+
+// `nm` text: "<hex address> <type letter> <name>" per line; other lines are skipped
+static void sym_load_nm(char *text)
+{
+	for (char *line = strtok(text, "\r\n"); line; line = strtok(NULL, "\r\n"))
+	{
+		char *end;
+		uint32_t addr = (uint32_t)strtoul(line, &end, 16);
+		if (end == line || (*end != ' ' && *end != '\t')) {
+			continue;
+		}
+		while (*end == ' ' || *end == '\t') {
+			end++;
+		}
+		if (!*end || (end[1] != ' ' && end[1] != '\t')) {
+			continue;
+		}
+		char *name = end + 2;
+		while (*name == ' ' || *name == '\t') {
+			name++;
+		}
+		sym_add(name, strcspn(name, " \t"), addr);
+	}
+}
+
+uint8_t kit_sym_load(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		warning("kit_prof: cannot open symbol file '%s'\n", path);
+		return 1;
+	}
+	fseek(f, 0, SEEK_END);
+	long n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	uint8_t *d = n > 0 ? malloc(n + 1) : NULL;
+	if (!d || fread(d, 1, n, f) != (size_t)n) {
+		fclose(f);
+		free(d);
+		warning("kit_prof: cannot read symbol file '%s'\n", path);
+		return 1;
+	}
+	fclose(f);
+	d[n] = 0;
+	uint32_t before = num_syms;
+	uint8_t err = 0;
+	if (n >= 4 && !memcmp(d, "\x7f" "ELF", 4)) {
+		err = sym_load_elf(d, n);
+	} else {
+		sym_load_nm((char *)d);
+	}
+	free(d);
+	if (err || num_syms == before) {
+		warning("kit_prof: no symbols in '%s'\n", path);
+		return 1;
+	}
+	char line[1200];
+	snprintf(line, sizeof(line), "KIT SYM file=%s symbols=%u", path, num_syms - before);
+	kit_emit_line(line);
+	return 0;
+}
+
+// See kit_prof.h. Hex: optional 0x or $; a token that starts with a letter or '_' is a symbol when the
+// table has it (so bare hex such as "a1b2" keeps working), else hex if it is all hex digits.
+uint8_t kit_addr_parse(const char *tok, uint32_t *out)
+{
+	const char *p = tok;
+	if (*p == '$') {
+		p++;
+	}
+	char *end;
+	uint8_t named = (*tok >= 'A' && *tok <= 'Z') || (*tok >= 'a' && *tok <= 'z') || *tok == '_' || *tok == '.';
+	if (named && num_syms) {
+		size_t len = strcspn(tok, "+");
+		uint32_t off = 0;
+		if (tok[len]) {
+			off = (uint32_t)strtoul(tok + len + 1, &end, 16);
+			if (end == tok + len + 1 || *end) {
+				warning("kit_prof: bad offset in '%s' (name+hex)\n", tok);
+				return 1;
+			}
+		}
+		int32_t found = -1;
+		for (uint32_t i = 0; i < num_syms; i++) {
+			if (strlen(syms[i].name) == len && !memcmp(syms[i].name, tok, len)) {
+				if (found >= 0 && syms[found].addr != syms[i].addr) {
+					warning("kit_prof: symbol '%.*s' has several addresses (%X, %X)\n", (int)len, tok,
+						syms[found].addr, syms[i].addr);
+					return 1;
+				}
+				found = i;
+			}
+		}
+		if (found >= 0) {
+			*out = syms[found].addr + off;
+			return 0;
+		}
+	}
+	uint32_t v = (uint32_t)strtoul(p, &end, 16);
+	if (end == p || *end) {
+		warning(num_syms ? "kit_prof: unknown symbol or bad address '%s'\n"
+			: "kit_prof: bad address '%s' (names need --sym FILE)\n", tok);
+		return 1;
+	}
+	*out = v;
 	return 0;
 }

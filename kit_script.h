@@ -75,7 +75,8 @@ void kit_script_kdebug(const char *msg, uint32_t frame);
 // Emit "KIT FRAME frame=<N>" for the frame currently being rendered.
 void kit_script_report_frame(void);
 
-// Append " @f<N>" to KDEBUG MESSAGE lines (vdp.c) so ROM output carries the frame it came from.
+// Append " @f<N>" to KDEBUG MESSAGE lines (vdp.c) so ROM output carries the frame it came from;
+// 2: " @f<N>c<cycle>", the 68K cycle since power-on (kit_abs_cycle68k).
 void kit_script_set_logframes(uint8_t on);
 extern uint8_t kit_logframes;
 

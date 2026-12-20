@@ -42,10 +42,40 @@ uint8_t kit_prof_add_func(const char *name, uint32_t entry_addr);
 // Shares the bracket table; same error cases and return convention as kit_prof_add_bracket.
 uint8_t kit_prof_add_lap(const char *name, uint32_t addr);
 
+// The VDP whose frame numbers prof hits report (ctrl_fifo.c binds it with the m68k context).
+void kit_prof_set_vdp(struct vdp_context *vdp);
+
+// prof hits on|off: one line per closed bracket, func or lap hit, printed when it closes:
+//   KIT HIT frame=<F> <name> at=<A> cycles=<C> row=<R> end=<E>
+// F: the KIT PROF row (frame number) the hit started in; A: 68K cycles from the start of row F to
+// the hit's start (-1 in the first row after `prof hits on`, whose start is unknown); C: its length
+// in 68K cycles (what the KIT PROF row adds); R: the row that counts it (F, or later when it spans a
+// frame boundary); E: the 68K cycle it closed at, counted from power-on (kit_abs_cycle68k, the same
+// clock as `logframes cycles`). Off by default; KIT PROF rows are the same with it on or off.
+// `prof hits on` turns it on for every bracket (also later ones); kit_prof_hits_only(name) after it
+// limits the lines to the named brackets (`prof hits on work vint`).
+void kit_prof_set_hits(uint8_t on);
+uint8_t kit_prof_hits_only(const char *name);
+
+// 68K cycles since power-on at shared MCLK counter value `mclk` (survives the counter's rebases).
+uint64_t kit_abs_cycle68k(uint32_t mclk);
+
+// Load symbols for prof addresses: a 32-bit ELF (.symtab) or `nm` output ("<hex> <type> <name>"
+// lines). Prints "KIT SYM file=<path> symbols=<n>". Returns 0 on success.
+uint8_t kit_sym_load(const char *path);
+
+// Parse a prof address: hex (optional 0x or $), or with symbols loaded a name or name+hex. A token
+// that starts with a letter is looked up first, then read as hex. Returns 0 on success, else warns.
+uint8_t kit_addr_parse(const char *tok, uint32_t *out);
+
 // Remove every bracket (and its breakpoints) and reset per-frame accumulation state.
 void kit_prof_clear(void);
 
 // Enable/disable per-frame "KIT PROF" emission (default off; registering brackets does not print).
+// Row N is printed when the VDP finishes output frame N, after the last bottom-border line it shows
+// (advance_output_line, vdp.c): NTSC V28 with the default overscan (bottom 1) that is line 224 + 7,
+// ~3,500 68K cycles after V-Int starts; a config that crops the border moves it. It sums every hit
+// that closed since row N-1 was printed.
 void kit_prof_set_log(uint8_t on);
 
 // Enable/disable per-frame "KIT VHASH" emission (default off).

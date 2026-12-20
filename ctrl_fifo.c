@@ -10,7 +10,9 @@
 //                             lines applied at exact video frames, so a driving sequence and
 //                             its screenshots replay identically run to run (see kit_script.h)
 //   frame                     print "KIT FRAME frame=<N>" for the frame being rendered
-//   logframes on|off          tag KDEBUG MESSAGE lines with the frame they came from
+//   logframes on|cycles|off   tag KDEBUG MESSAGE lines with the frame they came from (" @f<N>");
+//                             cycles: also the 68K cycle since power-on (" @f<N>c<cycle>", the
+//                             clock of KIT HIT end=)
 //   burst <count> <prefix>    save <count> CONSECUTIVE frames to <prefix>00000.png, ...
 //                             ("burst 0" cancels). Every frame is captured, unlike a loop of
 //                             screenshot commands, which only samples what the socket
@@ -27,7 +29,10 @@
 //                             so the log ends at a fixed frame; "run" (default) keeps going.
 //                             Sticky until changed.
 //   pause / resume            pause or resume emulation; the socket stays live while paused
-//   prof ...                  profiler: see kit_prof.h (bracket, func, lap, clear, log)
+//   prof ...                  profiler: see kit_prof.h (bracket, func, lap, clear, log,
+//                             hits on [<name>...] | off)
+//                             addresses: hex, or with `sym` / --sym a symbol name or name+hex
+//   sym <file>                load symbol names for prof addresses: an ELF or `nm` output
 //   prof count <start_hex> <end_hex> [<path>]
 //                             count every execution of each instruction address in [start,end)
 //                             (interpreter builds); with <path>, written there at exit too
@@ -42,7 +47,9 @@
 //
 // Buttons: up down left right a b c x y z start mode
 //
-// --ctrl PATH / --init FILE set the same paths as the variables (ctrl_fifo_set_paths). With
+// --ctrl PATH / --init FILE set the same paths as the variables (ctrl_fifo_set_paths). A test run
+// (--headless) opens a socket only with --ctrl and ignores BLASTEM_CTRL_SOCK; BLASTEM_CTRL_INIT
+// applies in every run. With
 // --out DIR, relative screenshot/burst/vramdump/prof count paths resolve against DIR.
 //
 // Unix-domain sockets (AF_UNIX) work identically on Linux, macOS, and Windows 10+, so this is
@@ -102,6 +109,7 @@ static void kit_prof_bind_system(void)
 	if (current_system && current_system->type == SYSTEM_GENESIS) {
 		genesis_context *gen = (genesis_context *)current_system;
 		kit_prof_set_context(gen->m68k);
+		kit_prof_set_vdp(gen->vdp);
 	}
 }
 
@@ -214,15 +222,17 @@ static void process_command(char *line)
 		char *state = strtok(NULL, " \t");
 		if (state && !strcmp(state, "on")) {
 			kit_script_set_logframes(1);
+		} else if (state && !strcmp(state, "cycles")) {
+			kit_script_set_logframes(2);
 		} else if (state && !strcmp(state, "off")) {
 			kit_script_set_logframes(0);
 		} else {
-			warning("ctrl_sock: expected 'logframes <on|off>'\n");
+			warning("ctrl_sock: expected 'logframes <on|cycles|off>'\n");
 		}
 	} else if (!strcmp(cmd, "prof")) {
 		char *sub = strtok(NULL, " \t");
 		if (!sub) {
-			warning("ctrl_sock: expected 'prof <bracket|func|lap|count|countdump|clear|log> ...'\n");
+			warning("ctrl_sock: expected 'prof <bracket|func|lap|count|countdump|clear|log|hits> ...'\n");
 			return;
 		}
 		kit_prof_bind_system();
@@ -233,7 +243,10 @@ static void process_command(char *line)
 				warning("ctrl_sock: expected 'prof lap <name> <addr_hex>'\n");
 				return;
 			}
-			kit_prof_add_lap(name, (uint32_t)strtoul(addr, NULL, 16));
+			uint32_t a;
+			if (!kit_addr_parse(addr, &a)) {
+				kit_prof_add_lap(name, a);
+			}
 		} else if (!strcmp(sub, "bracket")) {
 			char *name = strtok(NULL, " \t");
 			char *start = strtok(NULL, " \t");
@@ -242,19 +255,25 @@ static void process_command(char *line)
 				warning("ctrl_sock: expected 'prof bracket <name> <start_hex> <end_hex>[,<end_hex>...]'\n");
 				return;
 			}
-			uint32_t start_addr = (uint32_t)strtoul(start, NULL, 16);
+			uint32_t start_addr;
+			if (kit_addr_parse(start, &start_addr)) {
+				return;
+			}
 			// several exits (two rts, a tail jmp): comma-separated end addresses
 			uint32_t end_addrs[KIT_PROF_MAX_ENDS];
 			uint8_t num_ends = 0;
 			for (char *p = end; *p; )
 			{
-				char *next;
-				uint32_t addr = (uint32_t)strtoul(p, &next, 16);
-				if (next == p || num_ends == KIT_PROF_MAX_ENDS || (*next && *next != ',')) {
+				char *next = p + strcspn(p, ",");
+				char save = *next;
+				*next = 0;
+				uint8_t bad = num_ends == KIT_PROF_MAX_ENDS || next == p || kit_addr_parse(p, &end_addrs[num_ends]);
+				*next = save;
+				if (bad) {
 					warning("ctrl_sock: bad end address list '%s' (at most %d, comma-separated)\n", end, KIT_PROF_MAX_ENDS);
 					return;
 				}
-				end_addrs[num_ends++] = addr;
+				num_ends++;
 				p = *next ? next + 1 : next;
 			}
 			kit_prof_add_bracket(name, start_addr, end_addrs, num_ends);
@@ -265,7 +284,10 @@ static void process_command(char *line)
 				warning("ctrl_sock: expected 'prof func <name> <entry_hex>'\n");
 				return;
 			}
-			kit_prof_add_func(name, (uint32_t)strtoul(entry, NULL, 16));
+			uint32_t a;
+			if (!kit_addr_parse(entry, &a)) {
+				kit_prof_add_func(name, a);
+			}
 		} else if (!strcmp(sub, "count")) {
 			char *start = strtok(NULL, " \t");
 			if (start && !strcmp(start, "off")) {
@@ -281,8 +303,12 @@ static void process_command(char *line)
 				warning("ctrl_sock: expected 'prof count <start_hex> <end_hex> [<path>]' or 'prof count off'\n");
 				return;
 			}
+			uint32_t a, b;
+			if (kit_addr_parse(start, &a) || kit_addr_parse(end, &b)) {
+				return;
+			}
 			char *out = path && *path ? kit_out_path(path) : NULL;
-			kit_count_arm((uint32_t)strtoul(start, NULL, 16), (uint32_t)strtoul(end, NULL, 16), out);
+			kit_count_arm(a, b, out);
 			free(out);
 		} else if (!strcmp(sub, "countdump")) {
 			char *path = strtok(NULL, "");
@@ -307,8 +333,31 @@ static void process_command(char *line)
 			} else {
 				warning("ctrl_sock: expected 'prof log <on|off>'\n");
 			}
+		} else if (!strcmp(sub, "hits")) {
+			char *state = strtok(NULL, " \t");
+			if (state && !strcmp(state, "on")) {
+				kit_prof_set_hits(1);
+				for (char *name = strtok(NULL, " \t"); name; name = strtok(NULL, " \t"))
+				{
+					kit_prof_hits_only(name);
+				}
+			} else if (state && !strcmp(state, "off")) {
+				kit_prof_set_hits(0);
+			} else {
+				warning("ctrl_sock: expected 'prof hits on [<name>...]' or 'prof hits off'\n");
+			}
 		} else {
 			warning("ctrl_sock: unknown prof subcommand '%s'\n", sub);
+		}
+	} else if (!strcmp(cmd, "sym")) {
+		char *path = strtok(NULL, "");
+		while (path && (*path == ' ' || *path == '\t')) {
+			path++;
+		}
+		if (path && *path) {
+			kit_sym_load(path);
+		} else {
+			warning("ctrl_sock: expected 'sym <file>'\n");
 		}
 	} else if (!strcmp(cmd, "vramdump")) {
 		char *path = strtok(NULL, "");
