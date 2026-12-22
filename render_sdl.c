@@ -32,6 +32,11 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #endif
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#endif
 
 #define MAX_EVENT_POLL_PER_FRAME 2
 
@@ -1508,6 +1513,20 @@ static void window_setup(void)
 	scanlines = !strcmp(tern_find_path_default(config, "video\0scanlines\0", def, TVAL_PTR).ptrval, "on");
 }
 
+#ifdef __APPLE__
+//After a crash or force quit AppKit may ask at the next launch whether to reopen the windows, and the emulator waits
+//behind that dialog. SDL registers this default too, but only once the launch, dialog included, has finished.
+//Registered defaults last for this process only; nothing is written to the user's preferences.
+static void no_reopen_prompt(void)
+{
+	const void *key = CFSTR("ApplePersistenceIgnoreState"), *value = kCFBooleanTrue;
+	CFDictionaryRef dict = CFDictionaryCreate(NULL, &key, &value, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	id defaults = ((id (*)(id, SEL))objc_msgSend)((id)objc_getClass("NSUserDefaults"), sel_registerName("standardUserDefaults"));
+	((void (*)(id, SEL, CFDictionaryRef))objc_msgSend)(defaults, sel_registerName("registerDefaults:"), dict);
+	CFRelease(dict);
+}
+#endif
+
 void render_init(int width, int height, char * title, uint8_t fullscreen)
 {
 #ifdef SDL_HINT_WINDOWS_DPI_SCALING
@@ -1536,6 +1555,9 @@ void render_init(int width, int height, char * title, uint8_t fullscreen)
 		atexit(render_quit);
 		return;
 	}
+#ifdef __APPLE__
+	no_reopen_prompt();
+#endif
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) < 0) {
 		fatal_error("Unable to init SDL: %s\n", SDL_GetError());
 	}
