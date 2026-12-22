@@ -51,7 +51,9 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
   default overscan: line 231, ~3,500 68K cycles after V-Int); it sums the hits that closed since row N-1, so one row
   can hold two game frames' hits. `prof hits on [<name>...]` prints each hit (`KIT HIT`, format in `kit_prof.h`) with
   its end as a 68K cycle since power-on; `logframes cycles` stamps KDEBUG lines with the same clock. `--sym FILE`
-  (or `sym FILE`) loads an ELF's `.symtab` or `nm` output so prof addresses can be names or `name+hex`.
+  (or `sym FILE`) loads an ELF's `.symtab` or `nm` output so the addresses of `prof`,
+  `hud gamefps`, `hud idle` and `watchlog add` can be names or `name+hex`. A name wins over hex: with a symbol `add`,
+  write the address as `0xadd` or `$add`.
 
 - `prof count <start> <end> [<path>]` counts every execution of each instruction address in a range in one run
   (`prof countdump <path>`, or at exit with `<path>`: `<addr>\t<count>` lines). Interpreter core only: releases are

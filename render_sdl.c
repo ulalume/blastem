@@ -104,6 +104,7 @@ enum {
 };
 
 static uint8_t sync_src;
+static SDL_threadID video_thread; //the thread of render_init, 0 without video
 static uint8_t unthrottled;
 // --headless: no window, no GL, the dummy audio driver; frames go to texture_buf as in the GL path
 static uint8_t headless_video;
@@ -1529,6 +1530,7 @@ static void no_reopen_prompt(void)
 
 void render_init(int width, int height, char * title, uint8_t fullscreen)
 {
+	video_thread = SDL_ThreadID();
 #ifdef SDL_HINT_WINDOWS_DPI_SCALING
 	//In some ways, the other DPI scaling option for SDL2 on Windows is better for BlastEm's needs,
 	//but setting this makes it more consistent with how high DPI support works on other platforms
@@ -3007,6 +3009,11 @@ int32_t render_axis_part(int32_t input)
 
 void process_events()
 {
+	if (video_thread && SDL_ThreadID() != video_thread) {
+		//With sync_source audio_thread the emulation, and so a pad read, runs on SDL's audio thread. SDL allows events
+		//only on the thread that set up video, and AppKit aborts otherwise. render_update_display handles them there.
+		return;
+	}
 	if (events_processed > MAX_EVENT_POLL_PER_FRAME) {
 		return;
 	}

@@ -64,8 +64,9 @@ uint64_t kit_abs_cycle68k(uint32_t mclk);
 // lines). Prints "KIT SYM file=<path> symbols=<n>". Returns 0 on success.
 uint8_t kit_sym_load(const char *path);
 
-// Parse a prof address: hex (optional 0x or $), or with symbols loaded a name or name+hex. A token
-// that starts with a letter is looked up first, then read as hex. Returns 0 on success, else warns.
+// Parse an address of prof, hud or watchlog: hex (optional 0x or $), or with symbols loaded a name or name+hex. A token
+// that starts with a letter is looked up first, then read as hex:
+// with a symbol "add" loaded, add is that symbol and 0xadd or $add the address. Returns 0 on success, else warns.
 uint8_t kit_addr_parse(const char *tok, uint32_t *out);
 
 // Remove every bracket (and its breakpoints) and reset per-frame accumulation state.
@@ -102,7 +103,8 @@ void kit_prof_rebase(uint32_t deduction);
 void kit_hud_on(void);
 void kit_hud_off(void);
 
-// Optional exact game-frame marker: a PC executed exactly once per main-loop iteration. Pass 0 to
+// Optional exact game-frame marker: a PC executed exactly once per main-loop iteration (`hud gamefps <addr>`
+// takes a symbol name too and answers "KIT HUD gamefps=<hex>"). Pass 0 to
 // clear the marker (fall back to the gap heuristic).
 void kit_hud_set_gamefps(uint32_t addr);
 
