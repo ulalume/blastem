@@ -1,8 +1,14 @@
 #include <string.h>
 #include "kit_prof.h" // watchlog write-path hook (kit_watch_count / kit_watch_check)
 // prof count: per-instruction execution counts (cpu_dsl.py's breakpoint loop calls the hook)
-#define M68K_PC_HOOK_ACTIVE kit_count_len
-#define M68K_PC_HOOK(context, pc) kit_count_pc(pc)
+// --odd-check: the same hook names the instruction (kit_odd_step); off, it adds nothing to the memory path
+#define M68K_PC_HOOK_ACTIVE (kit_count_len || kit_odd_m68k)
+#define M68K_PC_HOOK(context, pc) do {\
+	kit_count_pc(pc);\
+	if ((context) == kit_odd_m68k) {\
+		kit_odd_step(pc, (context)->prefetch);\
+	}\
+} while (0)
 // a requested exit (system_request_exit: a pause, `scriptend hold`, a reset or a save state) returns from
 // m68k_execute before its target cycle. Without it the run loop only saw should_return once the cycle counter
 // reached the target m68k_execute was entered with, which can be thousands of frames away (the sync cycle it

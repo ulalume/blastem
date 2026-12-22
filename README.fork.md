@@ -6,15 +6,17 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
 ## Test runs (command-line options)
 
 `blastem --help` lists them: `--headless`, `--timeout`, `--script`, `--out`, `--tail`, `--snap-stable`, `--prof-out`,
-`--init`, `--sym`, `--ctrl`, `--send`, `--sram`, `--bench`/`--bench-write`, `--no-stale-check`. Code: `kit_run.c`. Smoke tests:
+`--init`, `--sym`, `--ctrl`, `--send`, `--sram`, `--bench`/`--bench-write`, `--odd-check`, `--no-stale-check`. Code: `kit_run.c`. Smoke tests:
 `test/kit/run.sh BLASTEM`.
 
 - `--headless`: no window, no GL, SDL's dummy audio driver; the VDP and emulation are as with a hidden window.
 - A KDEBUG text exactly `ROMTEST_EXIT n` (0-99) ends a headless run with code n at the end of that frame.
 - Exit codes: 0-99 ROM or script `exit`; 100 script failed (parse error, `KIT SCRIPT warn`, `expect`, missing file);
-  101 machine froze; 102 bench out of tolerance; 124 timeout; 125 usage or I/O error.
+  101 machine froze; 102 bench out of tolerance; 103 `--odd-check` found any; 124 timeout; 125 usage or I/O error.
 - Stale-ROM warning (stderr): a file under `src/ inc/ res/` or the `Makefile` of the ROM's project is newer than the
   ROM. Skipped for `-b` and runs with `BLASTEM_CTRL_SOCK`/`BLASTEM_CTRL_INIT` unless a test-run option is given.
+- `--odd-check` reports the 68000's word and long accesses and jumps to odd addresses (an address error on hardware;
+  BlastEm goes on) as `KIT ODD` lines, one per PC (format in `kit_prof.h`). Interpreter core only.
 - `--bench FILE` compares measurements with a baseline. Measurements: `key=value` integers on KDEBUG lines
   containing `BENCH`, and `KIT PROF` rows as `prof.<name>` (cycles; rows with 0 hits are skipped); a key seen
   repeatedly has several values. Baseline lines are `key expected tolerance [agg]` (`#` comments allowed): tolerance `exact`, `N%` or absolute `N`; `agg` is `median`, `last`, `first`, `min` or `max` (default:

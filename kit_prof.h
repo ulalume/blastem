@@ -206,6 +206,28 @@ void kit_count_off(void);
 // Write the counts to path now. Returns 0 on success.
 uint8_t kit_count_dump(const char *path);
 
+// ---------------------------------------------------------------------------
+// FEATURE E: odd-address check (--odd-check) -- NEW_CORE interpreter only.
+// ---------------------------------------------------------------------------
+//
+// A 68000 takes an address error on a word or long access to an odd address; this emulator goes on (bit 0
+// is ignored, or the bytes land misplaced). The check reports such accesses of the main 68000 (not the
+// debugger's, DMA's or the Z80's):
+//   KIT ODD frame=<F> pc=<PC> addr=<A> size=16|32 read|write|fetch [<symbol>+<hex>]
+// one line per distinct instruction, for its first odd access; "fetch" is a jump to an odd address, with
+// the PC of the jump. While the PC itself is odd nothing more is reported (a real 68000 would have stopped
+// at the jump). An interrupt's stack and vector accesses count to the instruction before it.
+// At the end: "KIT ODD total pcs=<distinct PCs> accesses=<instruction executions with an odd access>".
+
+// The checked 68K, NULL when off. Read by the interpreter's PC hook (m68k_util.c).
+extern struct m68k_context *kit_odd_m68k;
+// Before each instruction of kit_odd_m68k: its address and opcode.
+void kit_odd_step(uint32_t pc, uint16_t opcode);
+// Start checking the context of kit_prof_set_context. Nonzero: no Genesis 68K, or an x86 JIT build.
+uint8_t kit_odd_arm(void);
+// Print the total line (once) and return the number of distinct PCs; 0 when off.
+uint32_t kit_odd_finish(void);
+
 // Print one "KIT ..." line on the same stream as the KDEBUG output in vdp.c, or to kit_line_file
 // when set (--prof-out). kit_line_tap, when set, sees every line first (--bench, exit codes).
 void kit_emit_line(const char *line);

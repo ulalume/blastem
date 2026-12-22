@@ -106,7 +106,7 @@ static const char *init_path(void)
 
 // Point the profiler at the running Genesis 68K, once. Safe to call before every prof/vramhash
 // command; kit_prof_set_context only latches the first non-null context it is given.
-static void kit_prof_bind_system(void)
+void kit_prof_bind_system(void)
 {
 	if (current_system && current_system->type == SYSTEM_GENESIS) {
 		genesis_context *gen = (genesis_context *)current_system;

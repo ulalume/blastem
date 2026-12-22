@@ -220,6 +220,24 @@ static void render_close_audio()
 	*/
 }
 
+//Whether the device was started, tracked here because asking SDL can deadlock: SDL_PauseAudio acquires the
+//audio device lock, and so does SDL_GetAudioStatus in sdl2-compat (SDL3), though not in SDL2 itself. That lock
+//is held while the callback runs, and audio_callback can itself be waiting on the audio_ready condition variable
+static uint8_t audio_started;
+static void start_audio(void)
+{
+	if (!audio_started) {
+		audio_started = 1;
+		SDL_PauseAudio(0);
+	}
+}
+
+static void stop_audio(void)
+{
+	SDL_PauseAudio(1);
+	audio_started = 0;
+}
+
 static uint8_t audio_active;
 void *render_new_audio_opaque(void)
 {
@@ -235,13 +253,7 @@ void render_audio_created(audio_source *source)
 {
 	audio_active = 1;
 	if (sync_src == SYNC_AUDIO) {
-		//SDL_PauseAudio acquires the audio device lock, which is held while the callback runs
-		//since our callback can itself be stuck waiting on the audio_ready condition variable
-		//calling SDL_PauseAudio(0) again for audio sources after the first can deadlock
-		//fortunately SDL_GetAudioStatus does not acquire the lock so is safe to call here
-		if (SDL_GetAudioStatus() == SDL_AUDIO_PAUSED) {
-			SDL_PauseAudio(0);
-		}
+		start_audio();
 	}
 	if (current_system && sync_src == SYNC_AUDIO_THREAD) {
 		system_request_exit(current_system, 0);
@@ -254,7 +266,7 @@ void render_source_paused(audio_source *src, uint8_t remaining_sources)
 		SDL_CondSignal(audio_ready);
 	}
 	if (!remaining_sources && render_is_audio_sync()) {
-		SDL_PauseAudio(1);
+		stop_audio();
 		audio_active = 0;
 		if (sync_src == SYNC_AUDIO_THREAD) {
 			SDL_CondSignal(frame_ready);
@@ -266,13 +278,7 @@ void render_source_resumed(audio_source *src)
 {
 	audio_active = 1;
 	if (sync_src == SYNC_AUDIO) {
-		//SDL_PauseAudio acquires the audio device lock, which is held while the callback runs
-		//since our callback can itself be stuck waiting on the audio_ready condition variable
-		//calling SDL_PauseAudio(0) again for audio sources after the first can deadlock
-		//fortunately SDL_GetAudioStatus does not acquire the lock so is safe to call here
-		if (SDL_GetAudioStatus() == SDL_AUDIO_PAUSED) {
-			SDL_PauseAudio(0);
-		}
+		start_audio();
 	}
 	if (current_system && sync_src == SYNC_AUDIO_THREAD) {
 		system_request_exit(current_system, 0);
@@ -338,8 +344,8 @@ void render_do_audio_ready(audio_source *src)
 			src->read_end = src->buffer_pos;
 			num_buffered = ((src->read_end - src->read_start) & src->mask) / src->num_channels;
 		SDL_UnlockAudio();
-		if (num_buffered >= min_buffered && SDL_GetAudioStatus() == SDL_AUDIO_PAUSED) {
-			SDL_PauseAudio(0);
+		if (num_buffered >= min_buffered) {
+			start_audio();
 		}
 	}
 }
@@ -1302,6 +1308,7 @@ static void init_audio(void)
 	if (SDL_OpenAudio(&desired, &actual) < 0) {
 		fatal_error("Unable to open SDL audio: %s\n", SDL_GetError());
 	}
+	audio_started = 0; //a newly opened device is paused
 	current_audio_config = ac;
 	sample_rate = actual.freq;
 	debug_message("Initialized %d channel audio at frequency %d with a %d sample buffer, ", actual.channels, actual.freq, actual.samples);
@@ -1617,7 +1624,7 @@ void resume_config_update(void *arg)
 	drain_events();
 	in_toggle = 0;
 	if (!was_paused) {
-		SDL_PauseAudio(0);
+		start_audio();
 	}
 	emscripten_resume_main_loop();
 }
@@ -1697,7 +1704,7 @@ void render_config_updated(void)
 			ac.samples != current_audio_config.samples || ac.format != current_audio_config.format;
 	}
 	if (do_audio_reinit) {
-		was_paused = SDL_GetAudioStatus() == SDL_AUDIO_PAUSED;
+		was_paused = !audio_started;
 		render_close_audio();
 #ifdef __EMSCRIPTEN__
 		emscripten_pause_main_loop();
@@ -1712,7 +1719,7 @@ void render_config_updated(void)
 	drain_events();
 	in_toggle = 0;
 	if (!was_paused) {
-		SDL_PauseAudio(0);
+		start_audio();
 	}
 }
 
@@ -2597,7 +2604,7 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 
 			if (cur_min_buffered < 0) {
 				adjust_ratio = max_adjust;
-				SDL_PauseAudio(1);
+				stop_audio();
 				last_buffered = NO_LAST_BUFFERED;
 				cur_min_buffered = 0;
 			} else {
@@ -2695,7 +2702,7 @@ void render_video_loop(void)
 	if (sync_src != SYNC_AUDIO_THREAD && sync_src != SYNC_EXTERNAL) {
 		return;
 	}
-	SDL_PauseAudio(0);
+	start_audio();
 	SDL_LockMutex(frame_mutex);
 		for(;;)
 		{
