@@ -106,6 +106,11 @@ enum {
 static uint8_t sync_src;
 static SDL_threadID video_thread; //the thread of render_init, 0 without video
 static uint8_t unthrottled;
+//render_exit was called on another thread, on the audio thread (which then waits inside its callback), or the
+//process is ending and frames are dropped
+static uint8_t exit_requested, exit_in_callback, exiting;
+static int exit_code;
+static SDL_threadID callback_thread;
 // --headless: no window, no GL, the dummy audio driver; frames go to texture_buf as in the GL path
 static uint8_t headless_video;
 static uint32_t min_buffered;
@@ -186,6 +191,7 @@ static void audio_callback_drc(void *userData, uint8_t *byte_stream, int len)
 
 static void audio_callback_run_on_audio(void *user_data, uint8_t *byte_stream, int len)
 {
+	callback_thread = SDL_ThreadID();
 	if (current_system) {
 		if (current_system->paused || current_system->force_release) {
 			//A pause or another request to stop came between two callbacks. resume_context would take the request for
@@ -647,8 +653,25 @@ static void free_surfaces(void)
 static char * caption = NULL;
 static char * fps_caption = NULL;
 
+//exit() can run on another thread with sync_source audio_thread (a fatal error, a freeze, the debugger). The GL context
+//and the window belong to the video thread, and closing the audio device waits for its callback: leave them to the system
+static uint8_t exit_without_teardown(void)
+{
+	return video_thread && (exit_in_callback || SDL_ThreadID() != video_thread);
+}
+
+static void quit_sdl(void)
+{
+	if (!exit_without_teardown()) {
+		SDL_Quit();
+	}
+}
+
 static void render_quit()
 {
+	if (exit_without_teardown()) {
+		return;
+	}
 	render_close_audio();
 	free_surfaces();
 #ifndef DISABLE_OPENGL
@@ -1200,7 +1223,7 @@ static int32_t handle_event(SDL_Event *event)
 			break;
 		case SDL_WINDOWEVENT_CLOSE:
 			if (main_window && SDL_GetWindowID(main_window) == event->window.windowID) {
-				exit(0);
+				render_exit(0);
 			} else {
 				for (int i = 0; i < num_extras; i++)
 				{
@@ -1234,7 +1257,7 @@ static int32_t handle_event(SDL_Event *event)
 		break;
 	case SDL_QUIT:
 		puts("");
-		exit(0);
+		render_exit(0);
 	default:
 		event_win = main_window;
 		break;
@@ -1554,7 +1577,7 @@ void render_init(int width, int height, char * title, uint8_t fullscreen)
 		if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS) < 0) {
 			fatal_error("Unable to init SDL: %s\n", SDL_GetError());
 		}
-		atexit(SDL_Quit);
+		atexit(quit_sdl);
 		caption = title;
 		sync_src = SYNC_AUDIO;
 		vsync_enabled = 0;
@@ -1575,7 +1598,7 @@ void render_init(int width, int height, char * title, uint8_t fullscreen)
 	if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) < 0) {
 		fatal_error("Unable to init SDL: %s\n", SDL_GetError());
 	}
-	atexit(SDL_Quit);
+	atexit(quit_sdl);
 	// SDL implicitly enables text input on desktop platforms. While it is
 	// active, macOS routes held keys through the IME layer, which pops up the
 	// "press and hold" accent picker mid-game and then eats the arrow keys.
@@ -2685,11 +2708,16 @@ void render_framebuffer_updated(uint8_t which, int width)
 {
 	if (which < FRAMEBUFFER_USER_START && (sync_src == SYNC_AUDIO_THREAD || sync_src == SYNC_EXTERNAL)) {
 		SDL_LockMutex(frame_mutex);
-			while (frame_queue_len == 4) {
+			while (frame_queue_len == 4 && !exiting) {
 				SDL_CondSignal(frame_ready);
 				SDL_UnlockMutex(frame_mutex);
 				SDL_Delay(1);
 				SDL_LockMutex(frame_mutex);
+			}
+			if (exiting) {
+				release_buffer(locked_pixels);
+				SDL_UnlockMutex(frame_mutex);
+				return;
 			}
 			for (int cur = frame_queue_read, i = 0; i < frame_queue_len; i++) {
 				if (frame_queue[cur].which == which) {
@@ -2748,6 +2776,47 @@ static void show_queued_frames(void)
 	}
 }
 
+//on the video thread
+static void end_process(int code)
+{
+	if (sync_src == SYNC_AUDIO_THREAD && !exit_in_callback) {
+		//stop the emulation first: the exit handlers write the save file
+		exiting = 1;
+		stop_audio();
+		SDL_LockAudio();
+		SDL_UnlockAudio();
+	}
+	exit(code);
+}
+
+void render_exit(int code)
+{
+	if (!video_thread || SDL_ThreadID() == video_thread) {
+		end_process(code);
+	}
+	SDL_LockMutex(frame_mutex);
+		if (!exit_requested) {
+			exit_code = code;
+			exit_in_callback = SDL_ThreadID() == callback_thread;
+			exit_requested = 1;
+		}
+		SDL_CondSignal(frame_ready);
+	SDL_UnlockMutex(frame_mutex);
+	for (;;)
+	{
+		SDL_Delay(1000);
+	}
+}
+
+//call with frame_mutex held, once the queue is empty: the last frames can still write a screenshot
+static void exit_if_requested(void)
+{
+	if (exit_requested) {
+		SDL_UnlockMutex(frame_mutex);
+		end_process(exit_code);
+	}
+}
+
 void render_video_loop(void)
 {
 	if (sync_src != SYNC_AUDIO_THREAD && sync_src != SYNC_EXTERNAL) {
@@ -2757,11 +2826,12 @@ void render_video_loop(void)
 	SDL_LockMutex(frame_mutex);
 		for(;;)
 		{
-			while (!frame_queue_len && audio_active)
+			while (!frame_queue_len && audio_active && !exit_requested)
 			{
 				SDL_CondWait(frame_ready, frame_mutex);
 			}
 			show_queued_frames();
+			exit_if_requested();
 			if (!audio_active) {
 				break;
 			}
@@ -2778,6 +2848,7 @@ void render_paused_frames(void)
 	if (frame_mutex) {
 		SDL_LockMutex(frame_mutex);
 			show_queued_frames();
+			exit_if_requested();
 		SDL_UnlockMutex(frame_mutex);
 	}
 }

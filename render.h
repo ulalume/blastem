@@ -156,6 +156,9 @@ void render_set_audio_full_fun(ui_render_fun);
 void render_video_loop(void);
 //Shows the frames the render thread finished after the emulation was paused (sync_source audio_thread)
 void render_paused_frames(void);
+//exit() from any thread: other threads hand it to the video thread, which first shows the frames still queued
+//(screenshots) and stops the emulation (save file). Does not return.
+void render_exit(int code);
 uint8_t render_should_release_on_exit(void);
 void render_set_external_sync(uint8_t ext_sync_on);
 void render_reset_mappings(void);
