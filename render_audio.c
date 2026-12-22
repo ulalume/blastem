@@ -298,6 +298,14 @@ void render_pause_source(audio_source *src)
 	inactive_audio_sources[num_inactive_audio_sources++] = src;
 }
 
+void render_pause_all_sources(void)
+{
+	while (num_audio_sources)
+	{
+		render_pause_source(audio_sources[0]);
+	}
+}
+
 void render_resume_source(audio_source *src)
 {
 	render_lock_audio();

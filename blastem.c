@@ -762,6 +762,7 @@ int main(int argc, char ** argv)
 			kit_run_paused();
 			uint32_t start = render_elapsed_ms();
 			process_events();
+			render_paused_frames();
 			render_update_display();
 			if (current_system->get_vdp) {
 				vdp_context *vdp = current_system->get_vdp(current_system);
@@ -789,11 +790,13 @@ int main(int argc, char ** argv)
 			render_video_loop();
 		} else if (was_paused) {
 			current_system->resume_context(current_system);
+			render_video_loop();
 		} else if (menu && game_system) {
 			current_system->arena = set_current_arena(game_system->arena);
 			current_system = game_system;
 			menu = 0;
 			current_system->resume_context(current_system);
+			render_video_loop();
 		} else if (!menu && (menu_system || use_nuklear)) {
 			if (use_nuklear) {
 #ifndef DISABLE_NUKLEAR

@@ -187,7 +187,14 @@ static void audio_callback_drc(void *userData, uint8_t *byte_stream, int len)
 static void audio_callback_run_on_audio(void *user_data, uint8_t *byte_stream, int len)
 {
 	if (current_system) {
-		current_system->resume_context(current_system);
+		if (current_system->paused || current_system->force_release) {
+			//A pause or another request to stop came between two callbacks. resume_context would take the request for
+			//the end of a stop, so stop here: with no source left the device pauses and render_video_loop returns.
+			current_system->force_release = 1;
+			render_pause_all_sources();
+		} else {
+			current_system->resume_context(current_system);
+		}
 	}
 	mix_and_convert(byte_stream, len, NULL);
 }
@@ -273,9 +280,14 @@ void render_source_paused(audio_source *src, uint8_t remaining_sources)
 	}
 	if (!remaining_sources && render_is_audio_sync()) {
 		stop_audio();
-		audio_active = 0;
 		if (sync_src == SYNC_AUDIO_THREAD) {
-			SDL_CondSignal(frame_ready);
+			//with the lock, or render_video_loop can miss the signal between its check and its wait
+			SDL_LockMutex(frame_mutex);
+				audio_active = 0;
+				SDL_CondSignal(frame_ready);
+			SDL_UnlockMutex(frame_mutex);
+		} else {
+			audio_active = 0;
 		}
 	}
 }
@@ -2721,6 +2733,21 @@ void render_framebuffer_updated(uint8_t which, int width)
 	process_framebuffer(which < FRAMEBUFFER_USER_START ? texture_buf : extras[which - FRAMEBUFFER_USER_START].texture_buf, which, width);
 }
 
+//call with frame_mutex held; it is released while a frame is shown
+static void show_queued_frames(void)
+{
+	while (frame_queue_len)
+	{
+		frame f = frame_queue[frame_queue_read++];
+		frame_queue_read &= 0x3;
+		frame_queue_len--;
+		SDL_UnlockMutex(frame_mutex);
+		process_framebuffer(f.buffer, f.which, f.width);
+		release_buffer(f.buffer);
+		SDL_LockMutex(frame_mutex);
+	}
+}
+
 void render_video_loop(void)
 {
 	if (sync_src != SYNC_AUDIO_THREAD && sync_src != SYNC_EXTERNAL) {
@@ -2734,22 +2761,25 @@ void render_video_loop(void)
 			{
 				SDL_CondWait(frame_ready, frame_mutex);
 			}
-			while (frame_queue_len)
-			{
-				frame f = frame_queue[frame_queue_read++];
-				frame_queue_read &= 0x3;
-				frame_queue_len--;
-				SDL_UnlockMutex(frame_mutex);
-				process_framebuffer(f.buffer, f.which, f.width);
-				release_buffer(f.buffer);
-				SDL_LockMutex(frame_mutex);
-			}
+			show_queued_frames();
 			if (!audio_active) {
 				break;
 			}
 		}
 
 	SDL_UnlockMutex(frame_mutex);
+	//the callback that stopped the audio may still be running
+	SDL_LockAudio();
+	SDL_UnlockAudio();
+}
+
+void render_paused_frames(void)
+{
+	if (frame_mutex) {
+		SDL_LockMutex(frame_mutex);
+			show_queued_frames();
+		SDL_UnlockMutex(frame_mutex);
+	}
 }
 
 static ui_render_fun render_ui;

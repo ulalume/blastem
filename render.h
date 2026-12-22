@@ -154,6 +154,8 @@ void render_set_ui_fb_resize_handler(ui_render_fun resize);
 void render_set_frame_presented_fun(ui_render_fun);
 void render_set_audio_full_fun(ui_render_fun);
 void render_video_loop(void);
+//Shows the frames the render thread finished after the emulation was paused (sync_source audio_thread)
+void render_paused_frames(void);
 uint8_t render_should_release_on_exit(void);
 void render_set_external_sync(uint8_t ext_sync_on);
 void render_reset_mappings(void);
