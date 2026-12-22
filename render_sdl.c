@@ -109,6 +109,7 @@ static uint8_t unthrottled;
 //render_exit was called on another thread, on the audio thread (which then waits inside its callback), or the
 //process is ending and frames are dropped
 static uint8_t exit_requested, exit_in_callback, exiting;
+static uint8_t in_callback; //the emulation runs on the audio thread right now (frame_mutex)
 static int exit_code;
 static SDL_threadID callback_thread;
 // --headless: no window, no GL, the dummy audio driver; frames go to texture_buf as in the GL path
@@ -192,6 +193,13 @@ static void audio_callback_drc(void *userData, uint8_t *byte_stream, int len)
 static void audio_callback_run_on_audio(void *user_data, uint8_t *byte_stream, int len)
 {
 	callback_thread = SDL_ThreadID();
+	SDL_LockMutex(frame_mutex);
+		in_callback = !exiting;
+	SDL_UnlockMutex(frame_mutex);
+	if (!in_callback) {
+		memset(byte_stream, 0, len);
+		return;
+	}
 	if (current_system) {
 		if (current_system->paused || current_system->force_release) {
 			//A pause or another request to stop came between two callbacks. resume_context would take the request for
@@ -203,6 +211,9 @@ static void audio_callback_run_on_audio(void *user_data, uint8_t *byte_stream, i
 		}
 	}
 	mix_and_convert(byte_stream, len, NULL);
+	SDL_LockMutex(frame_mutex);
+		in_callback = 0;
+	SDL_UnlockMutex(frame_mutex);
 }
 
 void render_lock_audio()
@@ -667,8 +678,32 @@ static void quit_sdl(void)
 	}
 }
 
+//Before the exit handlers write the save file. Not with SDL_LockAudio: the callback can end up in render_exit itself (a
+//Mode 4 game runs the script hooks there) and then never releases that lock
+static void stop_emulation(void)
+{
+	if (sync_src != SYNC_AUDIO_THREAD || SDL_ThreadID() != video_thread) {
+		return;
+	}
+	SDL_LockMutex(frame_mutex);
+		exiting = 1;
+		for (int ms = 0; in_callback && !exit_in_callback; ms++)
+		{
+			if (ms == 1000) {
+				//the debugger waits for input there
+				exit_in_callback = 1;
+				break;
+			}
+			SDL_UnlockMutex(frame_mutex);
+			SDL_Delay(1);
+			SDL_LockMutex(frame_mutex);
+		}
+	SDL_UnlockMutex(frame_mutex);
+}
+
 static void render_quit()
 {
+	stop_emulation(); //a plain exit(), a fatal error for example, did not do it yet
 	if (exit_without_teardown()) {
 		return;
 	}
@@ -1872,30 +1907,103 @@ void render_update_caption(char *title)
 	fps_caption = NULL;
 }
 
-static char *screenshot_path;
+//Screenshots asked for since the last odd field; the thread that finishes the next one attaches them to it. Requests come
+//from the video thread (keys, control socket) and from the thread that runs the script hooks
+typedef struct shot {
+	struct shot *next;
+	char        *path;
+	FILE        *f;
+} shot;
+static SDL_SpinLock shot_lock;
+static shot *pending_shots, **pending_shots_end = &pending_shots;
 static char *burst_prefix;
 static uint32_t burst_remaining;
 static uint32_t burst_index;
 
 void render_save_screenshot_burst(char *prefix, uint32_t count)
 {
-	free(burst_prefix);
-	if (count) {
-		burst_prefix = prefix;
-	} else {
+	SDL_AtomicLock(&shot_lock);
+		char *old = burst_prefix;
+		burst_prefix = count ? prefix : NULL;
+		burst_remaining = count;
+		burst_index = 0;
+	SDL_AtomicUnlock(&shot_lock);
+	free(old);
+	if (!count) {
 		free(prefix);
-		burst_prefix = NULL;
 	}
-	burst_remaining = count;
-	burst_index = 0;
 }
 
 void render_save_screenshot(char *path)
 {
-	if (screenshot_path) {
-		free(screenshot_path);
+	shot *s = calloc(1, sizeof(shot));
+	s->path = path;
+	SDL_AtomicLock(&shot_lock);
+		*pending_shots_end = s;
+		pending_shots_end = &s->next;
+	SDL_AtomicUnlock(&shot_lock);
+}
+
+//The shots of the odd field that was just finished, with their files open: a file that cannot be written fails the
+//run here, before the script can end it
+static shot *take_shots(void)
+{
+	shot *burst = burst_remaining ? calloc(1, sizeof(shot)) : NULL;
+	SDL_AtomicLock(&shot_lock);
+		shot *shots = pending_shots;
+		pending_shots = NULL;
+		pending_shots_end = &pending_shots;
+		char *done_prefix = NULL;
+		if (burst && !shots && burst_remaining) {
+			size_t len = strlen(burst_prefix) + 16;
+			burst->path = malloc(len);
+			snprintf(burst->path, len, "%s%05u.png", burst_prefix, burst_index++);
+			if (!--burst_remaining) {
+				done_prefix = burst_prefix;
+				burst_prefix = NULL;
+			}
+			shots = burst;
+			burst = NULL;
+		}
+	SDL_AtomicUnlock(&shot_lock);
+	free(done_prefix);
+	free(burst);
+	for (shot *s = shots; s; s = s->next)
+	{
+		s->f = fopen(s->path, "wb");
+		if (s->f) {
+			debug_message("Saving screenshot to %s\n", s->path);
+		} else {
+			warning("Failed to open screenshot file %s for writing\n", s->path);
+			kit_run_capture_failed(s->path);
+		}
 	}
-	screenshot_path = path;
+	return shots;
+}
+
+static void save_shots(shot *shots, pixel_t *buffer, uint32_t width, uint32_t height, uint32_t pitch)
+{
+	while (shots)
+	{
+		shot *s = shots;
+		shots = s->next;
+		if (s->f) {
+#ifndef DISABLE_ZLIB
+			char *ext = path_extension(s->path);
+			if (ext && !strcasecmp(ext, "png")) {
+				save_png(s->f, buffer, width, height, pitch);
+			} else {
+#endif
+				save_ppm(s->f, buffer, width, height, pitch);
+#ifndef DISABLE_ZLIB
+			}
+			free(ext);
+#endif
+			fclose(s->f);
+		}
+		free(s->path);
+		free(s);
+	}
 }
 
 #ifndef DISABLE_ZLIB
@@ -2392,9 +2500,9 @@ uint8_t events_processed;
 
 static uint32_t last_width, last_height;
 static uint8_t interlaced, last_field;
-static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
+static void process_framebuffer(pixel_t *buffer, uint8_t which, int width, shot *shots)
 {
-	if (vsync_enabled && which <= FRAMEBUFFER_EVEN && source_frame_count < 0) {
+	if (vsync_enabled && which <= FRAMEBUFFER_EVEN && source_frame_count < 0 && !shots) {
 		source_frame++;
 		if (source_frame >= source_hz) {
 			source_frame = 0;
@@ -2407,8 +2515,6 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 	uint32_t height = which <= FRAMEBUFFER_EVEN
 		? (video_standard == VID_PAL ? 294 : 243) - (overscan_top[video_standard] + overscan_bot[video_standard])
 		: 240;
-	FILE *screenshot_file = NULL;
-	char *ext;
 	// "speed max": upload and present at most ~30 times a second of host time. The window is
 	// usually hidden, and drawing every emulated frame was most of the cost of a frame there.
 	// Screenshots and bursts still get every frame (they are saved from the frame buffer).
@@ -2425,29 +2531,6 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 	if (which < FRAMEBUFFER_UI) {
 		last_width = width;
 		width -= overscan_left[video_standard] + overscan_right[video_standard];
-		if (burst_remaining && !screenshot_path && which == FRAMEBUFFER_ODD) {
-			size_t len = strlen(burst_prefix) + 16;
-			screenshot_path = malloc(len);
-			snprintf(screenshot_path, len, "%s%05u.png", burst_prefix, burst_index++);
-			if (!--burst_remaining) {
-				free(burst_prefix);
-				burst_prefix = NULL;
-			}
-		}
-		if (screenshot_path && which == FRAMEBUFFER_ODD) {
-			screenshot_file = fopen(screenshot_path, "wb");
-			if (screenshot_file) {
-#ifndef DISABLE_ZLIB
-				ext = path_extension(screenshot_path);
-#endif
-				debug_message("Saving screenshot to %s\n", screenshot_path);
-			} else {
-				warning("Failed to open screenshot file %s for writing\n", screenshot_path);
-				kit_run_capture_failed(screenshot_path);
-			}
-			free(screenshot_path);
-			screenshot_path = NULL;
-		}
 		interlaced = last_field != which;
 		buffer += overscan_left[video_standard] + PITCH_PIXEL_T(LINEBUF_SIZE) * overscan_top[video_standard];
 	}
@@ -2455,20 +2538,7 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 		kit_run_frame_pixels(buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
 	}
 	if (headless_video) {
-		if (screenshot_file) {
-#ifndef DISABLE_ZLIB
-			if (!strcasecmp(ext, "png")) {
-				free(ext);
-				save_png(screenshot_file, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
-			} else {
-				free(ext);
-#endif
-				save_ppm(screenshot_file, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
-#ifndef DISABLE_ZLIB
-			}
-#endif
-			fclose(screenshot_file);
-		}
+		save_shots(shots, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
 		if (which <= FRAMEBUFFER_EVEN) {
 			last_height = height;
 			last_field = which;
@@ -2487,20 +2557,8 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 			glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, LINEBUF_SIZE, height, SRC_FORMAT, SRC_TYPE, buffer);
 		}
 
-		if (screenshot_file) {
-			//properly supporting interlaced modes here is non-trivial, so only save the odd field for now
-#ifndef DISABLE_ZLIB
-			if (!strcasecmp(ext, "png")) {
-				free(ext);
-				save_png(screenshot_file, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
-			} else {
-				free(ext);
-#endif
-				save_ppm(screenshot_file, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
-#ifndef DISABLE_ZLIB
-			}
-#endif
-		}
+		//properly supporting interlaced modes here is non-trivial, so only save the odd field for now
+		save_shots(shots, buffer, width, height, PITCH_BYTES(LINEBUF_SIZE));
 #ifndef DISABLE_ZLIB
 		if (apng_file) {
 			if (!apng) {
@@ -2535,24 +2593,14 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 			}
 			height = 480;
 		}
-		if (screenshot_file) {
+		if (shots) {
 			uint32_t shot_pitch = locked_pitch;
 			if (which == FRAMEBUFFER_EVEN) {
 				shot_height *= 2;
 			} else {
 				shot_pitch *= 2;
 			}
-#ifndef DISABLE_ZLIB
-			if (!strcasecmp(ext, "png")) {
-				free(ext);
-				save_png(screenshot_file, locked_pixels, width, shot_height, shot_pitch);
-			} else {
-				free(ext);
-#endif
-				save_ppm(screenshot_file, locked_pixels, width, shot_height, shot_pitch);
-#ifndef DISABLE_ZLIB
-			}
-#endif
+			save_shots(shots, locked_pixels, width, shot_height, shot_pitch);
 		}
 		SDL_UnlockTexture(sdl_textures[which]);
 #ifndef DISABLE_OPENGL
@@ -2604,9 +2652,6 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 			SDL_GL_SwapWindow(extras[win_idx].win);
 		}
 #endif
-	}
-	if (screenshot_file) {
-		fclose(screenshot_file);
 	}
 	if (which <= FRAMEBUFFER_EVEN) {
 		last_field = which;
@@ -2698,6 +2743,7 @@ static void process_framebuffer(pixel_t *buffer, uint8_t which, int width)
 
 typedef struct {
 	pixel_t *buffer;
+	shot    *shots;
 	int      width;
 	uint8_t  which;
 } frame;
@@ -2706,6 +2752,7 @@ int frame_queue_len, frame_queue_read, frame_queue_write;
 
 void render_framebuffer_updated(uint8_t which, int width)
 {
+	shot *shots = which == FRAMEBUFFER_ODD ? take_shots() : NULL;
 	if (which < FRAMEBUFFER_USER_START && (sync_src == SYNC_AUDIO_THREAD || sync_src == SYNC_EXTERNAL)) {
 		SDL_LockMutex(frame_mutex);
 			while (frame_queue_len == 4 && !exiting) {
@@ -2720,12 +2767,13 @@ void render_framebuffer_updated(uint8_t which, int width)
 				return;
 			}
 			for (int cur = frame_queue_read, i = 0; i < frame_queue_len; i++) {
-				if (frame_queue[cur].which == which) {
+				if (frame_queue[cur].which == which && !frame_queue[cur].shots) {
 					int last = (frame_queue_write - 1) & 3;
 					frame_queue_len--;
 					release_buffer(frame_queue[cur].buffer);
-					if (last != cur) {
-						frame_queue[cur] = frame_queue[last];
+					for (; cur != last; cur = (cur + 1) & 3)
+					{
+						frame_queue[cur] = frame_queue[(cur + 1) & 3];
 					}
 					frame_queue_write = last;
 					break;
@@ -2734,6 +2782,7 @@ void render_framebuffer_updated(uint8_t which, int width)
 			}
 			frame_queue[frame_queue_write++] = (frame){
 				.buffer = locked_pixels,
+				.shots = shots,
 				.width = width,
 				.which = which
 			};
@@ -2758,7 +2807,7 @@ void render_framebuffer_updated(uint8_t which, int width)
 		return;
 	}
 	//TODO: Maybe fixme for render API
-	process_framebuffer(which < FRAMEBUFFER_USER_START ? texture_buf : extras[which - FRAMEBUFFER_USER_START].texture_buf, which, width);
+	process_framebuffer(which < FRAMEBUFFER_USER_START ? texture_buf : extras[which - FRAMEBUFFER_USER_START].texture_buf, which, width, shots);
 }
 
 //call with frame_mutex held; it is released while a frame is shown
@@ -2770,7 +2819,7 @@ static void show_queued_frames(void)
 		frame_queue_read &= 0x3;
 		frame_queue_len--;
 		SDL_UnlockMutex(frame_mutex);
-		process_framebuffer(f.buffer, f.which, f.width);
+		process_framebuffer(f.buffer, f.which, f.width, f.shots);
 		release_buffer(f.buffer);
 		SDL_LockMutex(frame_mutex);
 	}
@@ -2779,13 +2828,7 @@ static void show_queued_frames(void)
 //on the video thread
 static void end_process(int code)
 {
-	if (sync_src == SYNC_AUDIO_THREAD && !exit_in_callback) {
-		//stop the emulation first: the exit handlers write the save file
-		exiting = 1;
-		stop_audio();
-		SDL_LockAudio();
-		SDL_UnlockAudio();
-	}
+	stop_emulation();
 	exit(code);
 }
 
@@ -2797,8 +2840,10 @@ void render_exit(int code)
 	SDL_LockMutex(frame_mutex);
 		if (!exit_requested) {
 			exit_code = code;
-			exit_in_callback = SDL_ThreadID() == callback_thread;
 			exit_requested = 1;
+		}
+		if (SDL_ThreadID() == callback_thread) {
+			exit_in_callback = 1;
 		}
 		SDL_CondSignal(frame_ready);
 	SDL_UnlockMutex(frame_mutex);
