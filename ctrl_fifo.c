@@ -115,6 +115,17 @@ void kit_prof_bind_system(void)
 	}
 }
 
+// An address argument: hex, or a name or name+hex from the loaded symbols (kit_addr_parse). Returns 0 on
+// success, else warns with the expected form.
+static uint8_t addr_arg(const char *tok, const char *usage, uint32_t *out)
+{
+	if (tok && !kit_addr_parse(tok, out)) {
+		return 0;
+	}
+	warning("ctrl_sock: expected '%s' (<addr>: hex, or a symbol name with --sym)\n", usage);
+	return 1;
+}
+
 static void process_command(char *line)
 {
 	char *cmd = strtok(line, " \t");
@@ -400,22 +411,21 @@ static void process_command(char *line)
 		} else if (!strcmp(sub, "off")) {
 			kit_hud_off();
 		} else if (!strcmp(sub, "gamefps")) {
-			char *addr = strtok(NULL, " \t");
-			if (!addr) {
-				warning("ctrl_sock: expected 'hud gamefps <addr_hex>'\n");
+			uint32_t addr;
+			if (addr_arg(strtok(NULL, " \t"), "hud gamefps <addr>", &addr)) {
 				return;
 			}
-			kit_hud_set_gamefps((uint32_t)strtoul(addr, NULL, 16));
+			kit_hud_set_gamefps(addr);
+			char line[64];
+			snprintf(line, sizeof(line), "KIT HUD gamefps=%x", addr);
+			kit_emit_line(line);
 		} else if (!strcmp(sub, "idle")) {
 			char *arg = strtok(NULL, " \t");
-			if (!arg) {
-				warning("ctrl_sock: expected 'hud idle <addr_hex|auto>'\n");
-				return;
-			}
-			if (!strcmp(arg, "auto")) {
+			uint32_t addr;
+			if (arg && !strcmp(arg, "auto")) {
 				kit_hud_set_idle_auto();
-			} else {
-				kit_hud_set_idle_manual((uint32_t)strtoul(arg, NULL, 16));
+			} else if (!addr_arg(arg, "hud idle <addr|auto>", &addr)) {
+				kit_hud_set_idle_manual(addr);
 			}
 		} else if (!strcmp(sub, "fpsgap")) {
 			char *cyc = strtok(NULL, " \t");
@@ -432,12 +442,10 @@ static void process_command(char *line)
 		char *sub = strtok(NULL, " \t");
 		kit_prof_bind_system();
 		if (sub && !strcmp(sub, "add")) {
-			char *addr = strtok(NULL, " \t");
-			if (!addr) {
-				warning("ctrl_sock: expected 'watchlog add <addr_hex>'\n");
-				return;
+			uint32_t addr;
+			if (!addr_arg(strtok(NULL, " \t"), "watchlog add <addr>", &addr)) {
+				kit_watch_add(addr);
 			}
-			kit_watch_add((uint32_t)strtoul(addr, NULL, 16));
 		} else if (sub && !strcmp(sub, "stack")) {
 			char *n = strtok(NULL, " \t"), *end = NULL;
 			unsigned long longs = n ? strtoul(n, &end, 10) : 0;
@@ -449,7 +457,7 @@ static void process_command(char *line)
 		} else if (sub && !strcmp(sub, "clear")) {
 			kit_watch_clear();
 		} else {
-			warning("ctrl_sock: expected 'watchlog <add <addr_hex>|stack <n>|clear>'\n");
+			warning("ctrl_sock: expected 'watchlog <add <addr>|stack <n>|clear>'\n");
 		}
 #else
 		warning("watchlog: unsupported on the JIT core build\n");
