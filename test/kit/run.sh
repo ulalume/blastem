@@ -67,6 +67,30 @@ printf 'watchlog add fffdfe\nwatchlog stack 4\nwatchlog stack x\n' > "$T/ws.init
 run 124 watchstack $H --timeout 3 --init "$T/ws.init" blank.bin
 check watchstack-lines "6 ok" "$(awk '$2=="WATCH"&&$6~/^addr=/{n++;split($7,v,"=");getline s;if(s!~("^KIT WATCHSTACK sp=fffdfc \\+0:00" v[2]))bad=1} END{print n+0, (bad?"bad":"ok")}' "$T/watchstack.log")"
 grep -q "expected 'watchlog stack <n>'" "$T/watchstack.log"; check watchstack-usage 0 $?
+# --odd-check: every odd word/long access and the odd jmp of odd.bin once per PC, no byte or MOVEP access
+run 0 odd-off $H odd.bin
+grep -q "KIT ODD" "$T/odd-off.log"; check odd-off-lines 1 $?
+run 0 odd-none $H --odd-check pass.bin
+grep -q "^KIT ODD total pcs=0 accesses=0$" "$T/odd-none.log"; check odd-none-lines 0 $?
+printf '0000024c t odd_loop\n00000288 t odd_sub\n' > "$T/odd.nm"
+run 103 odd $H --odd-check --sym "$T/odd.nm" odd.bin
+cat > "$T/odd.want" <<'END'
+pc=24c addr=ff0101 size=16 read odd_loop+0
+pc=252 addr=ff0103 size=16 write odd_loop+6
+pc=256 addr=ff0101 size=32 read odd_loop+a
+pc=258 addr=ff0105 size=32 write odd_loop+c
+pc=25c addr=ff00fd size=32 write odd_loop+10
+pc=264 addr=ff0101 size=16 write odd_loop+18
+pc=268 addr=ff0101 size=32 read odd_loop+1c
+pc=26c addr=ff0101 size=16 read odd_loop+20
+pc=26e addr=ff0101 size=16 read odd_loop+22
+pc=284 addr=ff02fd size=32 write odd_loop+38
+pc=28e addr=ff0201 size=32 read odd_sub+6
+pc=2b6 addr=ff0401 size=16 fetch odd_sub+2e
+total pcs=12 accesses=13
+END
+sed -n 's/^KIT ODD \(frame=[0-9]* \)\{0,1\}//p' "$T/odd.log" | tr -d '\r' > "$T/odd.got"
+cmp -s "$T/odd.want" "$T/odd.got"; check odd-lines 0 $?
 printf 'total 1000 1%%\nn 7 exact last\n' > "$T/base-ok.txt"
 printf 'total 900 1%%\n' > "$T/base-bad.txt"
 printf 'total 1000 1%%\nnope 1 exact\n' > "$T/base-key.txt"

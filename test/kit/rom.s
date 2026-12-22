@@ -4,6 +4,7 @@
 | 4 bench: BENCH lines, then ROMTEST_EXIT 0   5 freeze: unmapped VDP read
 | 6 blank: 20 frames display off (red/blue backdrop), 20 frames display on (green only), then a white tile
 | 7 divu: DIVU.W (incl. the overflow boundary n == d << 16) and DIVS.W cases; ROMTEST_EXIT 0 if result and CCR match, else 1
+| 8 odd: word/long accesses to odd addresses for --odd-check, and legal byte ones; ROMTEST_EXIT 0
 	.equ VDP_DATA, 0xC00000
 	.equ VDP_CTRL, 0xC00004
 
@@ -126,6 +127,47 @@ start:
 9:	lea msg_divu, a0
 	bsr print
 	lea msg_fail, a0
+	bsr print
+	.elseif MODE == 8
+	lea 0xFF0101, a0
+	move.b (a0), d0              | legal: bytes and MOVEP
+	move.b d0, (a0)
+	movep.l 0(a0), d0
+	movep.w d0, 0(a0)
+	move.w 0xFF0100, d0          | legal: even
+	moveq #1, d2
+odd_loop:                            | twice, reported once
+	move.w (a0), d0              | read 16
+	dbra d2, odd_loop
+	move.w d0, 2(a0)             | write 16
+	move.l (a0), d0              | read 32
+	move.l d0, 4(a0)             | write 32
+	move.l d0, -(a0)             | write 32, low word first
+	lea 0xFF0101, a0
+	movem.w d0-d1, (a0)          | write 16
+	movem.l (a0), d0-d1          | read 32
+	addq.w #1, (a0)              | read 16 (then the write)
+	cmpm.w (a0)+, (a0)+          | read 16, twice
+	move.b (a0)+, d0             | a0 even again: legal
+	move.w (a0), d0
+	move.l #odd_ret, 0xFF0200    | what the odd rts below pops: BlastEm's reads ignore bit 0
+	lea 0xFF0301, a7
+	bsr.s odd_sub                | write 32
+	nop
+odd_sub:
+	lea 0xFF0201, a7
+	rts                          | read 32
+odd_ret:
+	lea 0x00FFFE00, a7
+	lea 0xFF0400, a1             | in RAM, where BlastEm's fetches ignore bit 0, so the odd PC can come back
+	move.w #0x3039, (a1)+        | move.w 0xFF0101, d0 (PC odd: not reported)
+	move.l #0xFF0101, (a1)+
+	move.w #0x4EF9, (a1)+        | jmp odd_even
+	move.l #odd_even, (a1)
+	lea 0xFF0401, a1
+	jmp (a1)                     | fetch
+odd_even:
+	lea msg_pass, a0
 	bsr print
 	.endif
 idle:

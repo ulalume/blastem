@@ -1573,3 +1573,166 @@ uint8_t kit_addr_parse(const char *tok, uint32_t *out)
 	*out = v;
 	return 0;
 }
+
+// ===========================================================================
+// FEATURE E: odd-address check (--odd-check; see kit_prof.h).
+// ===========================================================================
+//
+// The interpreter calls 16-bit accesses through one function pointer per 64 KB bank of the context. Arming
+// puts wrappers there that look at bit 0 and call the original, so a run without the option is unchanged.
+
+struct m68k_context *kit_odd_m68k;
+
+static uint8_t *odd_seen;             // one bit per even PC
+static uint32_t odd_pcs;
+static uint64_t odd_accesses;
+static uint32_t odd_pc;               // the instruction being executed
+static uint16_t odd_opcode;
+// its first odd access, printed when the instruction is over (a long is two accesses)
+static uint32_t odd_addr;
+static uint8_t odd_count, odd_size;   // odd_count: accesses seen so far, up to 2
+static uint8_t odd_kind;
+enum {ODD_READ, ODD_WRITE, ODD_FETCH};
+static const char *odd_kind_names[] = {"read", "write", "fetch"};
+
+// the last symbol at or before addr, as " <name>+<hex>"; empty without --sym
+static void sym_format(uint32_t addr, char *out, size_t size)
+{
+	const kit_sym *best = NULL;
+	for (uint32_t i = 0; i < num_syms; i++) {
+		if (syms[i].addr <= addr && (!best || syms[i].addr > best->addr)) {
+			best = syms + i;
+		}
+	}
+	*out = 0;
+	if (best) {
+		snprintf(out, size, " %s+%x", best->name, addr - best->addr);
+	}
+}
+
+static void odd_flush(void)
+{
+	if (!odd_count) {
+		return;
+	}
+	odd_count = 0;
+	odd_accesses++;
+	uint32_t bit = odd_pc >> 1;
+	if (odd_seen[bit >> 3] & 1 << (bit & 7)) {
+		return;
+	}
+	odd_seen[bit >> 3] |= 1 << (bit & 7);
+	odd_pcs++;
+	char sym[1024], line[1200];
+	sym_format(odd_pc, sym, sizeof(sym));
+	snprintf(line, sizeof(line), "KIT ODD frame=%u pc=%x addr=%x size=%u %s%s", kit_cur_frame, odd_pc, odd_addr,
+		odd_size, odd_kind_names[odd_kind], sym);
+	kit_emit_line(line);
+}
+
+void kit_odd_step(uint32_t pc, uint16_t opcode)
+{
+	odd_flush();
+	odd_pc = pc & 0xFFFFFF;
+	odd_opcode = opcode;
+}
+
+uint32_t kit_odd_finish(void)
+{
+	static uint8_t done;
+	if (kit_odd_m68k && !done) {
+		done = 1;
+		odd_flush();
+		char line[96];
+		snprintf(line, sizeof(line), "KIT ODD total pcs=%u accesses=%llu", odd_pcs, (unsigned long long)odd_accesses);
+		kit_emit_line(line);
+	}
+	return odd_pcs;
+}
+
+#ifdef NEW_CORE
+static interp_read_16 odd_read16[256];
+static interp_write_16 odd_write16[256];
+
+// Word instructions whose two operands can be neighbours of the same kind; any other neighbour is a long's half
+static uint8_t odd_two_words(uint16_t op)
+{
+	return (op & 0xFBC0) == 0x4880                                   // movem.w
+		|| (op & 0xF1F8) == 0xB148                                   // cmpm.w
+		|| (op & 0xF1F8) == 0xD148 || (op & 0xF1F8) == 0x9148        // addx.w, subx.w -(An),-(An)
+		|| op == 0x4E73 || op == 0x4E77;                             // rte, rtr: SR/CCR word, then the PC
+}
+
+static void odd_access(uint32_t address, uint8_t kind)
+{
+	if (odd_pc & 1) {
+		return;
+	}
+	if (!odd_count) {
+		odd_count = 1;
+		odd_addr = address;
+		odd_size = 16;
+		odd_kind = kind;
+	} else if (odd_count == 1) {
+		odd_count = 2;
+		if (kind == odd_kind && !odd_two_words(odd_opcode)) {
+			if (address == ((odd_addr + 2) & 0xFFFFFF)) {
+				odd_size = 32;
+			} else if (address == ((odd_addr - 2) & 0xFFFFFF)) { // pushes write the low word first
+				odd_size = 32;
+				odd_addr = address;
+			}
+		}
+	}
+}
+
+static uint16_t odd_read_16(uint32_t address, void *vcontext, void *data)
+{
+	if (address & 1) {
+		m68k_context *context = vcontext;
+		// a prefetch reads at the PC; no operand of an instruction at an even PC is there
+		odd_access(address, address == (context->pc & 0xFFFFFF) ? ODD_FETCH : ODD_READ);
+	}
+	return odd_read16[address >> 16](address, vcontext, data);
+}
+
+static void odd_write_16(uint32_t address, void *vcontext, uint16_t value, void *data)
+{
+	if (address & 1) {
+		odd_access(address, ODD_WRITE);
+	}
+	odd_write16[address >> 16](address, vcontext, value, data);
+}
+#endif
+
+static void odd_at_exit(void)
+{
+	kit_odd_finish();
+}
+
+uint8_t kit_odd_arm(void)
+{
+#ifndef NEW_CORE
+	warning("kit_prof: --odd-check needs the interpreter core (this build uses the x86 JIT)\n");
+	return 1;
+#else
+	if (!prof_m68k) {
+		warning("kit_prof: --odd-check needs a Mega Drive ROM\n");
+		return 1;
+	}
+	odd_seen = calloc(0x1000000 >> 4, 1);
+	if (!odd_seen) {
+		warning("kit_prof: --odd-check: out of memory\n");
+		return 1;
+	}
+	for (int i = 0; i < 256; i++) {
+		odd_read16[i] = prof_m68k->read16[i];
+		prof_m68k->read16[i] = odd_read_16;
+		odd_write16[i] = prof_m68k->write16[i];
+		prof_m68k->write16[i] = odd_write_16;
+	}
+	atexit(odd_at_exit); // a freeze or a closed window does not pass through kit_run.c's finish()
+	kit_odd_m68k = prof_m68k;
+	return 0;
+#endif
+}

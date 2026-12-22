@@ -16,4 +16,7 @@ void ctrl_fifo_set_paths(const char *sock_path, const char *init_path, uint8_t n
 // Run one control command, as if it came over the socket.
 void ctrl_fifo_command(const char *line);
 
+// Point kit_prof at the running Genesis 68K and VDP (no-op for other systems).
+void kit_prof_bind_system(void);
+
 #endif //CTRL_FIFO_H_

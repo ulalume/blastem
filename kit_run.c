@@ -34,6 +34,7 @@
 #define EXIT_SCRIPT 100
 #define EXIT_FREEZE 101
 #define EXIT_BENCH 102
+#define EXIT_ODD 103
 #define EXIT_TIMEOUT 124
 #define EXIT_USAGE 125
 
@@ -47,7 +48,7 @@ static int32_t tail = 30;
 static char *snap_path;
 static uint32_t stable_frames = 10;
 static char *prof_out, *init_file, *ctrl_path, *bench_path, *sym_path;
-static uint8_t bench_write, no_stale_check, sram_mode, sram_set;
+static uint8_t bench_write, odd_check, no_stale_check, sram_mode, sram_set;
 static char *sram_dir;
 
 static int pending_code = -1;
@@ -105,6 +106,8 @@ static const char help_text[] =
 	"                        with a baseline: key expected tolerance [agg]; exit 102 when out\n"
 	"                        of tolerance, 100 when the baseline or a key is missing\n"
 	"  --bench-write         write the measured values into the --bench file instead\n"
+	"  --odd-check           report word/long accesses and jumps to odd addresses, an address error on a\n"
+	"                        real 68000: KIT ODD, one line per PC; exit 103 if there was any\n"
 	"  --no-stale-check      no warning when the ROM is older than its project's sources\n"
 	"\n"
 	"Frame script lines:\n"
@@ -128,7 +131,8 @@ static const char help_text[] =
 	"\n"
 	"A ROM that prints (KDEBUG) exactly 'ROMTEST_EXIT n' (n 0-99) ends a headless run with code n.\n"
 	"Exit codes: 0-99 ROMTEST_EXIT or script exit; 100 script failed (parse error, expect, warn,\n"
-	"missing file); 101 machine froze; 102 bench out of tolerance; 124 timeout; 125 usage or I/O.\n";
+	"missing file); 101 machine froze; 102 bench out of tolerance; 103 --odd-check found\n"
+	"any (replaces the others but 101, 125); 124 timeout; 125 usage or I/O.\n";
 
 static void usage_error(const char *fmt, const char *arg)
 {
@@ -250,7 +254,7 @@ int kit_run_parse(int argc, char **argv, int i)
 		"--timeout", "--script", "--out", "--tail", "--snap-stable", "--stable-frames", "--prof-out",
 		"--init", "--ctrl", "--sram", "--bench", "--sym", NULL
 	};
-	static const char *flags[] = {"--headless", "--bench-write", "--no-stale-check", NULL};
+	static const char *flags[] = {"--headless", "--bench-write", "--odd-check", "--no-stale-check", NULL};
 	uint8_t needs_value = 0, known = 0;
 	for (int j = 0; with_value[j]; j++) {
 		if (!strcmp(name, with_value[j])) {
@@ -328,6 +332,8 @@ int kit_run_parse(int argc, char **argv, int i)
 		bench_path = strdup(val);
 	} else if (!strcmp(name, "--bench-write")) {
 		bench_write = 1;
+	} else if (!strcmp(name, "--odd-check")) {
+		odd_check = 1;
 	} else if (!strcmp(name, "--no-stale-check")) {
 		no_stale_check = 1;
 	}
@@ -689,11 +695,23 @@ static int bench_run(void)
 // ---------------------------------------------------------------------------
 // ending the run
 
+// --odd-check: a run with odd accesses ends with EXIT_ODD, whatever it would have returned
+static int odd_code(int code)
+{
+	uint32_t pcs = kit_odd_finish();
+	if (!pcs || code == EXIT_USAGE) {
+		return code;
+	}
+	fprintf(stderr, "blastem: odd addresses accessed at %u PC(s) (exit %d instead of %d)\n", pcs, EXIT_ODD, code);
+	return EXIT_ODD;
+}
+
 static void finish(int code, const char *why)
 {
 	if (code == 0 && bench_path) {
 		code = bench_run();
 	}
+	code = odd_code(code);
 	if (why) {
 		fprintf(stderr, "blastem: %s (exit %d)\n", why, code);
 	}
@@ -857,10 +875,11 @@ void kit_run_frame_pixels(pixel_t *buffer, int width, int height, int pitch)
 static int wall_timeout(void *data)
 {
 	render_sleep_ms(timeout_secs * 1000);
-	fprintf(stderr, "blastem: timeout after %u s (exit %d)\n", timeout_secs, EXIT_TIMEOUT);
+	int code = odd_code(EXIT_TIMEOUT);
+	fprintf(stderr, "blastem: timeout after %u s (exit %d)\n", timeout_secs, code);
 	fflush(stdout);
 	fflush(stderr);
-	_Exit(EXIT_TIMEOUT);
+	_Exit(code);
 	return 0;
 }
 
@@ -1030,6 +1049,12 @@ void kit_run_setup(const char *rom, uint8_t b_mode)
 
 void kit_run_start(void)
 {
+	if (odd_check) {
+		kit_prof_bind_system();
+		if (kit_odd_arm()) {
+			usage_error("%s cannot be used here", "--odd-check");
+		}
+	}
 	if (!num_scripts) {
 		return;
 	}
