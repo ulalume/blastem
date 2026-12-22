@@ -721,7 +721,7 @@ static void finish(int code, const char *why)
 		fclose(kit_line_file);
 		kit_line_file = NULL;
 	}
-	exit(code);
+	render_exit(code);
 }
 
 static void request_exit(int code, uint32_t frame)

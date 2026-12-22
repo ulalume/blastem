@@ -470,7 +470,10 @@ system_header *alloc_config_player(system_type stype, event_reader *reader)
 
 void system_request_exit(system_header *system, uint8_t force_release)
 {
-	system->force_release = force_release;
+	if (force_release) {
+		//never cleared here: with sync_source audio_thread a "buffer full" request (0) can follow a pause (1)
+		system->force_release = 1;
+	}
 	system->request_exit(system);
 }
 

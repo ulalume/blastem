@@ -35,6 +35,7 @@ void render_audio_adjust_clock(audio_source *src, uint64_t master_clock, uint64_
 void render_put_mono_sample(audio_source *src, int16_t value);
 void render_put_stereo_sample(audio_source *src, int16_t left, int16_t right);
 void render_pause_source(audio_source *src);
+void render_pause_all_sources(void);
 void render_resume_source(audio_source *src);
 void render_free_source(audio_source *src);
 void render_end_audio(void);

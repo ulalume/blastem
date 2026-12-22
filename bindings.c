@@ -475,7 +475,8 @@ void handle_binding_up(keybinding * binding)
 #endif
 			break;
 		case UI_EXIT:
-			exit(0);
+			render_exit(0);
+			break;
 		case UI_PLANE_DEBUG:
 		case UI_VRAM_DEBUG:
 		case UI_CRAM_DEBUG:
