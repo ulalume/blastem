@@ -857,6 +857,7 @@ const char *kit_prof_hud_text(void)
 
 void kit_watch_add(uint32_t addr)
 {
+	addr &= 0xFFFFFF; // as the bus sees it: SGDK links work RAM at E0FF0000
 	if (kit_watch_count >= KIT_WATCH_MAX) {
 		warning("kit_watch: table full (max %d), ignoring %06x\n", KIT_WATCH_MAX, addr);
 		return;
