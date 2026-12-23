@@ -481,6 +481,7 @@ int main(int argc, char ** argv)
 				}
 				register_log_handler(NULL);
 				headless = 1;
+				force_no_terminal(); //the debugger and KDEBUG lines use the caller's stdin and stdout
 				exit_after = atoi(argv[i]);
 				break;
 			case 'd':
