@@ -5,6 +5,7 @@
 | 6 blank: 20 frames display off (red/blue backdrop), 20 frames display on (green only), then a white tile
 | 7 divu: DIVU.W (incl. the overflow boundary n == d << 16) and DIVS.W cases; ROMTEST_EXIT 0 if result and CCR match, else 1
 | 8 odd: word/long accesses to odd addresses for --odd-check, and legal byte ones; ROMTEST_EXIT 0
+| 9 halt: KMod halt (VDP register 29) enters the debugger, then ROMTEST_EXIT 0
 	.equ VDP_DATA, 0xC00000
 	.equ VDP_CTRL, 0xC00004
 
@@ -167,6 +168,10 @@ odd_ret:
 	lea 0xFF0401, a1
 	jmp (a1)                     | fetch
 odd_even:
+	lea msg_pass, a0
+	bsr print
+	.elseif MODE == 9
+	move.w #0x9D00, VDP_CTRL
 	lea msg_pass, a0
 	bsr print
 	.endif

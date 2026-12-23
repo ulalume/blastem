@@ -16,6 +16,7 @@
 #include <sys/select.h>
 #endif
 #include "render.h"
+#include "kit_run.h"
 #include "util.h"
 #include "terminal.h"
 #include "z80inst.h"
@@ -2328,6 +2329,9 @@ static void read_wait_progress(void)
 {
 	process_events();
 #ifndef IS_LIB
+	if (headless) {
+		return; //-b: no renderer was set up
+	}
 	render_update_display();
 	if (current_system->get_vdp) {
 		vdp_context *vdp = current_system->get_vdp(current_system);
@@ -2350,7 +2354,10 @@ static uint8_t read_parse_command(debug_root *root, parsed_command *out, int ind
 	read_wait_progress();
 	char input_buf[1024];
 	if (!fgets_timeout(input_buf, sizeof(input_buf), stdin, 16667, read_wait_progress)) {
-		fputs("fgets failed", stderr);
+#ifndef IS_LIB
+		kit_run_debugger_eof();
+#endif
+		fputs("fgets failed\n", stderr);
 		return READ_FAILED;
 	}
 	char *stripped = strip_ws(input_buf);

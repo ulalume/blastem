@@ -335,6 +335,7 @@ jobs:
   windows-smoke:
     needs: windows
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       # Keep test/kit's text files LF.
       - run: git config --global core.autocrlf false

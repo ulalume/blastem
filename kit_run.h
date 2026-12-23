@@ -24,6 +24,8 @@ void kit_run_start(void);
 // From the paused loop: headless without --ctrl cannot be resumed, so a pause ("scriptend hold",
 // "pause") ends the run (exit 0, or the code already requested).
 void kit_run_paused(void);
+// From the debugger, at the end of its input: without a window (--headless, -b) the run ends, exit 101.
+void kit_run_debugger_eof(void);
 // From the renderer: a frame (for --snap-stable) and a screenshot that could not be written.
 void kit_run_frame_pixels(pixel_t *buffer, int width, int height, int pitch);
 void kit_run_capture_failed(const char *path);

@@ -131,8 +131,9 @@ static const char help_text[] =
 	"\n"
 	"A ROM that prints (KDEBUG) exactly 'ROMTEST_EXIT n' (n 0-99) ends a headless run with code n.\n"
 	"Exit codes: 0-99 ROMTEST_EXIT or script exit; 100 script failed (parse error, expect, warn,\n"
-	"missing file); 101 machine froze; 102 bench out of tolerance; 103 --odd-check found\n"
-	"any (replaces the others but 101, 125); 124 timeout; 125 usage or I/O.\n";
+	"missing file); 101 machine froze, or the debugger was entered and its input (stdin) ended;\n"
+	"102 bench out of tolerance; 103 --odd-check found any (replaces the others but 101, 125);\n"
+	"124 timeout; 125 usage or I/O.\n";
 
 static void usage_error(const char *fmt, const char *arg)
 {
@@ -756,6 +757,15 @@ void kit_run_paused(void)
 {
 	if (kit_headless && !ctrl_path) {
 		finish(pending_code >= 0 ? pending_code : 0, pending_code == EXIT_SCRIPT ? "script failed" : NULL);
+	}
+}
+
+void kit_run_debugger_eof(void)
+{
+	if (kit_headless || headless) {
+		fflush(stdout);
+		fputs("\nThe debugger was entered, but there are no more commands on standard input: giving up\n", stderr);
+		exit(EXIT_FREEZE);
 	}
 }
 
