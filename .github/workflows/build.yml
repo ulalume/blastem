@@ -110,7 +110,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install tools
-        run: brew install cmake pkg-config dylibbundler
+        # Only what the image lacks: Homebrew has no Intel packages of cmake any more, and
+        # updating the one that is there compiles it for a very long time.
+        run: for t in cmake pkg-config dylibbundler; do command -v $t || brew install $t; done
       - name: Stamp version
         run: sed -i '' -E 's/BLASTEM_VERSION "[^"]*"/BLASTEM_VERSION "${{ needs.release.outputs.ver }}"/' version.inc
       - name: Build universal SDL2 + GLEW (arm64 + x86_64)
