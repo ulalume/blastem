@@ -12,7 +12,7 @@ Upstream BlastEm (https://www.retrodev.com/repos/blastem) plus what headless tes
 - `--headless`: no window, no GL, SDL's dummy audio driver; the VDP and emulation are as with a hidden window.
 - A KDEBUG text exactly `ROMTEST_EXIT n` (0-99) ends a headless run with code n at the end of that frame.
 - Exit codes: 0-99 ROM or script `exit`; 100 script failed (parse error, `KIT SCRIPT warn`, `expect`, missing file);
-  101 machine froze; 102 bench out of tolerance; 103 `--odd-check` found any; 124 timeout; 125 usage or I/O error.
+  101 machine froze, or the debugger was entered and its input (stdin) ended (`-b` too); 102 bench out of tolerance; 103 `--odd-check` found any; 124 timeout; 125 usage or I/O error.
 - Stale-ROM warning (stderr): a file under `src/ inc/ res/` or the `Makefile` of the ROM's project is newer than the
   ROM. Skipped for `-b` and runs with `BLASTEM_CTRL_SOCK`/`BLASTEM_CTRL_INIT` unless a test-run option is given.
 - `--odd-check` reports the 68000's word and long accesses and jumps to odd addresses (an address error on hardware;

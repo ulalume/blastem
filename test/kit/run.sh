@@ -24,6 +24,14 @@ run 1 fail $H fail.bin
 run 0 divu $H divu.bin
 run 124 timeout $H --timeout 120 hang.bin
 run 101 freeze $H freeze.bin
+# halt.bin enters the debugger: it takes commands from stdin; when they end, a run without a window ends too
+run 101 debugger-eof $H halt.bin </dev/null
+check debugger-eof-line 1 "$(grep -c "no more commands on standard input" "$T/debugger-eof.log")"
+run 101 debugger-eof-b -b 30 halt.bin </dev/null
+check debugger-eof-b-line 1 "$(grep -c "no more commands on standard input" "$T/debugger-eof-b.log")"
+printf 'c\n' > "$T/continue"
+run 0 debugger-continue $H halt.bin <"$T/continue"
+run 0 debugger-continue-b -b 30 halt.bin <"$T/continue"
 run 0 shot $H --script shot.script --out "$T" screen.bin
 check shot-png "$SHOT_SHA" "$(sha "$T/shot.png" 2>/dev/null)"
 grep -q "KIT SCRIPT .* expect ok START" "$T/shot.log"; check expect-ok 0 $?

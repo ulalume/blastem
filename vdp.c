@@ -3133,7 +3133,7 @@ static void reset_line_modes(vdp_context *context)
 
 void vdp_force_update_framebuffer(vdp_context *context)
 {
-	if (!context->fb) {
+	if (headless || !context->fb) {
 		return;
 	}
 	uint16_t lines_max = context->inactive_start + context->border_bot + context->border_top;
