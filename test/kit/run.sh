@@ -76,8 +76,9 @@ run 124 watchstack $H --timeout 3 --init "$T/ws.init" blank.bin
 check watchstack-lines "6 ok" "$(awk '$2=="WATCH"&&$6~/^addr=/{n++;split($7,v,"=");getline s;if(s!~("^KIT WATCHSTACK sp=fffdfc \\+0:00" v[2]))bad=1} END{print n+0, (bad?"bad":"ok")}' "$T/watchstack.log")"
 grep -q "expected 'watchlog stack <n>'" "$T/watchstack.log"; check watchstack-usage 0 $?
 # hud gamefps: an address, a symbol name (it wins over hex: add), 0x for the address; a wrong word warns and
-# changes nothing. hud idle and watchlog add read addresses the same way
-printf '000002f6 t wait_line\n00000300 t add\n00fffdfe b stack_word\n' > "$T/hud.nm"
+# changes nothing. hud idle and watchlog add read addresses the same way; a variable's symbol has SGDK's e0ff....,
+# the same address as ff....
+printf '000002f6 t wait_line\n00000300 t add\ne0fffdfe b stack_word\n' > "$T/hud.nm"
 printf 'hud on\nhud gamefps 2f6\nhud gamefps wait_line\nhud gamefps add\nhud gamefps 0xadd\nhud gamefps nope\nhud gamefps\nhud idle nope\nwatchlog add nope\nwatchlog add stack_word\n' > "$T/hud.init"
 run 124 hud-addr $H --timeout 3 --sym "$T/hud.nm" --init "$T/hud.init" blank.bin
 check hud-gamefps "2f6 2f6 300 add" "$(sed -n 's/^KIT HUD gamefps=//p' "$T/hud-addr.log" | tr -d '\r' | tr '\n' ' ' | sed 's/ $//')"
