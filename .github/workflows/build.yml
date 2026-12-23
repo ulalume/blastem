@@ -97,13 +97,15 @@ jobs:
               --title "BlastEm debug-capable $sha" --notes-file "$RUNNER_TEMP/notes.md" --draft
           fi
 
-  # macOS: two .app bundles (arm64 + x86_64), both built on an Apple Silicon
-  # runner against universal SDL2 + GLEW compiled once from source.
+  # macOS: two .app bundles (arm64 + x86_64), both built on an Intel runner (the
+  # queue for Apple Silicon ones is long) against universal SDL2 + GLEW compiled
+  # once from source. The arm64 one cannot run there: run test/kit/run.sh on the
+  # package of a build check on an Apple Silicon Mac before a release.
   # Every platform builds the interpreter core (NEW_CORE=1; x86 would default to
   # the JIT), so fork features and cycle counts are the same everywhere.
   macos:
     needs: release
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -170,6 +172,9 @@ jobs:
             dylibbundler -od -b -x "$APP/Contents/MacOS/blastem" \
               -d "$APP/Contents/Frameworks" -p "@executable_path/../Frameworks/" \
               -s "$UNIV/lib" </dev/null
+            for b in "$APP/Contents/MacOS/blastem" "$APP/Contents/Frameworks"/*.dylib; do
+              lipo "$b" -verify_arch "$arch"
+            done
             # Informational: the only check possible without an old Mac to test on.
             # Kept non-fatal (|| true, -f guard) so it can never fail the build.
             echo "=== deployment target ($arch) ==="
@@ -178,17 +183,17 @@ jobs:
               echo "-- ${b##*/}"
               vtool -show-build "$b" 2>/dev/null | grep -E "platform|minos" || true
             done
-            codesign --force --deep -s - "$APP" || true
-            # The x86_64 build runs under Rosetta.
-            if [ "$arch" = arm64 ] || arch -x86_64 true 2>/dev/null; then
+            codesign --force --deep -s - "$APP"
+            codesign --verify --deep --strict "$APP"
+            if [ "$arch" = "$(uname -m)" ]; then
               test/kit/run.sh "$PWD/$APP/Contents/MacOS/blastem"
             else
-              echo "Rosetta unavailable: x86_64 smoke tests skipped"
+              echo "$arch smoke tests skipped: this runner is $(uname -m)"
             fi
             ditto -c -k --sequesterRsrc --keepParent "$APP" "BlastEm-macOS-$arch-${ver}.zip"
             ls -la "BlastEm-macOS-$arch-${ver}.zip"
           }
-          build_app arm64 ""
+          build_app arm64 "CPU=arm64"
           build_app x86_64 "CPU=x86_64 NEW_CORE=1"
       - name: Upload to release
         if: needs.release.outputs.tag != ''
